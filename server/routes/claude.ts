@@ -823,7 +823,10 @@ export async function claudeRoutes(app: FastifyInstance) {
   });
 
   app.delete<{ Params: { id: string } }>('/api/claude/sessions/:id', async (req, reply) => {
-    if (req.user!.role !== 'owner') return reply.code(403).send({ error: 'só o admin' });
+    // Cada um apaga as próprias sessões; o admin (owner) apaga de qualquer um.
+    const { rows } = await app.pool.query<{ user_id: number }>('SELECT user_id FROM claude_sessions WHERE id = $1', [req.params.id]);
+    if (!rows[0]) return reply.code(404).send({ error: 'sessão não existe' });
+    if (req.user!.role !== 'owner' && rows[0].user_id !== req.user!.id) return reply.code(403).send({ error: 'só dá para apagar as suas sessões' });
     await runner.stop(req.params.id);
     await app.pool.query('DELETE FROM claude_sessions WHERE id = $1', [req.params.id]);
     return { ok: true };

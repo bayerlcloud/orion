@@ -139,10 +139,10 @@ function SessionGroupSection({ groupKey, label, sessions, collapsible, collapsed
   );
 }
 
-export default function Sidebar({ tabOrder, onMoveTab, sessions, meId, usage, modelAttribution, activeId, loading, folders, onSelect, onNew, onRename, onArchive, onDelete, onCreateGroup, onRenameGroup, onDeleteGroup, onMoveToGroup }:
+export default function Sidebar({ tabOrder, onMoveTab, sessions, meId, isAdmin, usage, modelAttribution, activeId, loading, folders, onSelect, onNew, onRename, onArchive, onDelete, onCreateGroup, onRenameGroup, onDeleteGroup, onMoveToGroup }:
   {
     tabOrder: string[]; onMoveTab: (fromId: string, toId: string) => void;
-    sessions: SessionSummary[]; meId?: number; usage: UsageBar[];
+    sessions: SessionSummary[]; meId?: number; isAdmin?: boolean; usage: UsageBar[];
     /** "% do uso" por modelo (7 dias) — breakdown de atribuição da extensão real (`attribution*_QET5Ow`, string "% of usage"); ver computeModelAttribution em mapper.ts e PARIDADE-seletor.md. Vazio = bloco escondido. */
     modelAttribution?: ModelAttribution[];
     activeId: string | null; loading?: boolean;
@@ -339,7 +339,7 @@ export default function Sidebar({ tabOrder, onMoveTab, sessions, meId, usage, mo
                     {showArchived && (
                       <div className="cc-list">
                         {archivedList.map(s => (
-                          <SessionRow key={s.id} s={s} active={s.id === activeId} onSelect={() => { onArchive(s.id, false); pick(s.id); }} onRename={onRename} onArchive={onArchive} onDelete={onDelete}
+                          <SessionRow key={s.id} s={s} active={s.id === activeId} onSelect={() => { onArchive(s.id, false); pick(s.id); }} onRename={onRename} onArchive={onArchive} onDelete={isAdmin || s.userId === meId ? onDelete : undefined}
                             folders={folders} onMoveToGroup={onMoveToGroup} />
                         ))}
                       </div>
