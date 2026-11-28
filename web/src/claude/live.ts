@@ -91,10 +91,12 @@ function pushMessage(s: LiveState, m: SdkMessage, when: number = Date.now()): Li
   if (m.type === 'user') {
     const t = userText(m);
     if (t !== undefined) {
-      if (s.lastPrompt !== null && (t === s.lastPrompt || (t.startsWith(s.lastPrompt) && t.slice(s.lastPrompt.length).startsWith(ATTACH_NOTE)))) return { ...s, agentTasks };
-      // Eco real de uma mensagem já mostrada como provisória (addPendingUser): toma o lugar da mais
-      // antiga provisória, na mesma posição, em vez de aparecer duas vezes.
-      const pi = s.messages.findIndex(isPendingUser);
+      // Eco real de uma mensagem já mostrada como provisória (addPendingUser): toma o lugar da provisória
+      // de mesmo texto (ou, sem ela, da mais antiga), na mesma posição, em vez de aparecer duas vezes.
+      // Vem antes do dedup: o mesmo texto mandado duas vezes seguidas deixava a 2ª provisória pra sempre.
+      const mesma = s.messages.findIndex(x => isPendingUser(x) && x.type === 'user' && userText(x) === t);
+      if (mesma < 0 && s.lastPrompt !== null && (t === s.lastPrompt || (t.startsWith(s.lastPrompt) && t.slice(s.lastPrompt.length).startsWith(ATTACH_NOTE)))) return { ...s, agentTasks };
+      const pi = mesma >= 0 ? mesma : s.messages.findIndex(isPendingUser);
       const messages = pi >= 0 ? s.messages.map((x, i) => i === pi ? stamp(m, when) : x) : [...s.messages, stamp(m, when)];
       // Nova mensagem do usuário: a interrupção do turno anterior (se houve) não vale mais pro que
       // vem a seguir — mesma janela de vida do erro genuíno (limpo quando volta a rodar, ver 'status').
@@ -120,11 +122,16 @@ export function dropPendingUser(s: LiveState): LiveState {
   while (i >= 0 && !isPendingUser(s.messages[i])) i--;
   return i < 0 ? s : { ...s, messages: s.messages.filter((_, k) => k !== i) };
 }
+const FOLGA_ECO_MS = 5 * 60_000;
 /** Recarga do histórico (reconexão) não apaga as provisórias que o servidor ainda não ecoou. */
 export function keepPendingUser(prev: LiveState | undefined, next: LiveState): LiveState {
-  // Eco que chegou enquanto a conexão estava caída já vem no histórico: essa provisória sai.
-  const reais = new Set(next.messages.slice(-20).flatMap(m => m.type === 'user' ? [userText(m)] : []));
-  const p = (prev?.messages.filter(isPendingUser) ?? []).filter(m => m.type === 'user' && !reais.has(userText(m)));
+  // Eco que chegou enquanto a conexão estava caída já vem no histórico: essa provisória sai. Procura no
+  // histórico todo (não só no fim: sessão de agente empurra o eco para trás de dezenas de eventos em
+  // segundos, 28/11/2026) um eco de mesmo texto gravado a partir do envio; a folga cobre relógio torto.
+  const quando = (m: SdkMessage) => (m as { _when?: number })._when ?? 0;
+  const reais = next.messages.filter(m => m.type === 'user' && !isPendingUser(m));
+  const p = (prev?.messages.filter(isPendingUser) ?? []).filter(m => m.type === 'user' &&
+    !reais.some(r => r.type === 'user' && userText(r) === userText(m) && quando(r) >= quando(m) - FOLGA_ECO_MS));
   return p.length ? { ...next, messages: [...next.messages, ...p] } : next;
 }
 

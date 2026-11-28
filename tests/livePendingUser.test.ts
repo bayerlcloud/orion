@@ -20,4 +20,18 @@ describe('mensagem provisória do usuário', () => {
     const s = keepPendingUser(prev, hist);
     expect(s.messages.map(m => (m as any).message.content)).toEqual(['[Danilo] a', '[Danilo] b']);
   });
+  it('recarga acha o eco mesmo enterrado atrás de muitos eventos de agente', () => {
+    const prev = addPendingUser(emptyLive(), '[Danilo] 610568');
+    let hist = applyLive(emptyLive(), eco('[Danilo] 610568'));
+    for (let i = 0; i < 40; i++) hist = applyLive(hist, { type: 'message', message: { type: 'assistant', uuid: `a${i}`, message: { role: 'assistant', content: [{ type: 'text', text: `passo ${i}` }] }, parent_tool_use_id: null } });
+    expect(keepPendingUser(prev, hist).messages.filter(m => (m as any)._pending)).toHaveLength(0);
+  });
+  it('mesmo texto mandado duas vezes: o 2º eco substitui a 2ª provisória', () => {
+    let s = addPendingUser(emptyLive(), '[Danilo] ok');
+    s = applyLive(s, eco('[Danilo] ok'));
+    s = addPendingUser(s, '[Danilo] ok');
+    s = applyLive(s, eco('[Danilo] ok'));
+    expect(s.messages).toHaveLength(2);
+    expect(s.messages.filter(m => (m as any)._pending)).toHaveLength(0);
+  });
 });

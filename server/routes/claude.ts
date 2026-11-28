@@ -9,11 +9,12 @@ import {
 import { readProjectHooks } from '../claude/hooks.js';
 import { listProjectSkills, setSkillOverride } from '../claude/skills.js';
 import { validateGroupName, sanitizeGroupName } from '../claude/groups.js';
-import { access, appendFile, mkdir, readFile, realpath, stat, unlink } from 'node:fs/promises';
+import { access, appendFile, copyFile, link, mkdir, readFile, realpath, stat, unlink } from 'node:fs/promises';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { driveDir } from './drive.js';
 import { execFile as execFileCb } from 'node:child_process';
 import type { ServerResponse } from 'node:http';
 import { promisify } from 'node:util';
@@ -522,6 +523,7 @@ export async function claudeRoutes(app: FastifyInstance) {
       const { size } = await stat(dest);
       const media_type = part.mimetype || 'application/octet-stream';
       saved.push({ kind: media_type.startsWith('image/') ? 'image' : 'file', media_type, name: original, path: dest, size });
+      await noDrive(app, user.id, original, size, media_type, dest).catch(e => req.log.warn({ err: (e as Error).message }, 'anexo não entrou no Drive'));
     }
     if (!saved.length) return reply.code(400).send({ error: 'nenhum arquivo recebido' });
     return { attachments: saved };
@@ -887,3 +889,17 @@ export async function claudeRoutes(app: FastifyInstance) {
     contas: (await listarContasGithub(app.pool)).map(c => ({ id: c.id, label: c.label, login: c.login })),
   }));
 }
+
+/**
+ * Anexo do chat também aparece no Drive da pessoa (28/11/2026, pedido do Danilo: gerir os prints enviados).
+ * Link físico (mesmo disco, zero byte a mais): apagar ou renomear no Drive mexe só no link, a miniatura
+ * do histórico continua. Disco diferente cai pra cópia.
+ */
+export async function noDrive(app: FastifyInstance, userId: number, name: string, size: number, mime: string, origem: string): Promise<void> {
+  const dir = path.join(driveDir(), String(userId));
+  await mkdir(dir, { recursive: true });
+  const dest = path.join(dir, path.basename(origem));
+  await link(origem, dest).catch((e: NodeJS.ErrnoException) => { if (e.code === 'EXDEV') return copyFile(origem, dest); throw e; });
+  await app.pool.query('INSERT INTO drive_files (user_id, name, size, mime, path) VALUES ($1, $2, $3, $4, $5)', [userId, name, size, mime, dest]);
+}
+
