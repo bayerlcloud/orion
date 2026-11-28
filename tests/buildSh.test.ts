@@ -36,4 +36,8 @@ describe('deploy/build.sh (plano B1, T3: orion-runner)', () => {
     const high = Number(/MemoryHigh=(\d+)M/.exec(unit)![1]);
     expect(heap).toBeLessThanOrEqual(high - 300);
   });
+  it('limpeza nunca apaga o build de onde o orion-runner está rodando', () => {
+    expect(build).toMatch(/RUNNER_DIR=\$\(readlink -f "\/proc\/\$\(systemctl show orion-runner -p MainPID --value/);
+    expect(build).toContain('[ "$d" = "$RUNNER_DIR" ]');
+  });
 });

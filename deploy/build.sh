@@ -153,9 +153,12 @@ else
 fi
 
 etapa 'limpeza'
-# Mantém os 3 builds mais novos; nunca apaga o que está no ar nem o anterior. Logs e .json ficam (histórico).
+# Mantém os 3 builds mais novos; nunca apaga o que está no ar, o anterior, nem o de onde o orion-runner
+# está rodando (ele só reinicia quando o código dele muda: 28/11/2026 a pasta dele sumiu e toda sessão nova
+# falhou com "Native CLI binary for linux-x64 not found"). Logs e .json ficam (histórico).
+RUNNER_DIR=$(readlink -f "/proc/$(systemctl show orion-runner -p MainPID --value 2>/dev/null)/cwd" 2>/dev/null || true)
 for d in $(ls -dt "$BUILDS"/*/ 2>/dev/null | tail -n +4); do
   d=${d%/}
-  [ "$d" = "$DIR" ] || [ "$d" = "$ANTERIOR" ] || [ "$d" = "$(readlink -f "$LIVE")" ] || { echo "apagando $d"; rm -rf "$d"; }
+  [ "$d" = "$DIR" ] || [ "$d" = "$ANTERIOR" ] || [ "$d" = "$(readlink -f "$LIVE")" ] || [ "$d" = "$RUNNER_DIR" ] || { echo "apagando $d"; rm -rf "$d"; }
 done
 echo "ok: $NOME no ar"
