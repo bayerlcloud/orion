@@ -1,10 +1,15 @@
 import { describe, it, expect } from 'vitest';
-import { extractAuthUrl, extractToken, stripAnsi, wantsCode, looksLikeError } from '../server/claude/loginParse';
+import { extractAuthUrl, extractToken, stripAnsi, wantsCode, looksLikeError, looksLikeAuthCode } from '../server/claude/loginParse';
 import { LoginFlow } from '../server/claude/login';
 
 const SAIDA = '\x1b[?25l\x1b[2K Browser didn\'t open? Use the url below to sign in (c to copy)\n\x1b[36mhttps://claude.com/cai/oauth/authorize?code=true&client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Ainference&code_challenge=J2Iv_KEbBFe0kG6vUTck8&code_challenge_method=S256&state=v5GW7aT\x1b[0m\r\n\nPaste code here if prompted > \x1b[?25h';
 
 describe('parse do setup-token', () => {
+  it('reconhece o código da página de autorização e recusa e-mail ou token', () => {
+    expect(looksLikeAuthCode('FE32VId8qEPfZ8LQxFZZru5VmHolpsuvBTk5vN0yjSGJKgdb#2HUXzqOcXGQZZNajQjhwyNpY3g_3NT9tzI59Aycg9MQ')).toBe(true);
+    expect(looksLikeAuthCode('danilo@bayerlstudio.com.br')).toBe(false);
+    expect(looksLikeAuthCode('sk-ant-oat01-abcdefghijklmnopqrstuvwxyz')).toBe(false);
+  });
   it('tira códigos ANSI', () => { expect(stripAnsi('\x1b[36mabc\x1b[0m\r\n')).toBe('abc\n'); });
   it('acha a URL de autorização inteira', () => {
     const u = extractAuthUrl(SAIDA)!;

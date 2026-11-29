@@ -16,6 +16,10 @@ export function extractToken(out: string): string | null {
   const m = clean.match(/sk-ant-oat01-[A-Za-z0-9_-]{20,}/);
   return m ? m[0] : null;
 }
+/** Código que a página de autorização mostra ("Cole isso em Claude Code"): `<código>#<state>`. */
+export function looksLikeAuthCode(s: string): boolean {
+  return /^[A-Za-z0-9_-]{10,}#[A-Za-z0-9_-]{10,}$/.test(s.trim());
+}
 export function wantsCode(out: string): boolean {
   return /Paste\s*code\s*here/i.test(stripAnsi(out).replace(/\n/g, ''));
 }

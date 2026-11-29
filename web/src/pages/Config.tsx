@@ -121,7 +121,7 @@ export default function Config({ user }: { user: User }) {
           </div>
         ) : (
           <div className="cfg-code-row">
-            <input value={code} onChange={e => setCode(e.target.value)} placeholder="cole aqui o código da página" autoFocus autoComplete="off"
+            <input value={code} onChange={e => setCode(e.target.value)} placeholder="cole aqui o código da página (Copiar código)" autoFocus autoComplete="one-time-code" name="claude-auth-code" spellCheck={false}
               onKeyDown={e => { if (e.key === 'Enter' && code.trim()) void sendCode(); }} />
             <button className="btn-primary" onClick={sendCode} disabled={busy || !code.trim() || login.state !== 'awaiting_code'}>{login.state === 'exchanging' ? 'Validando…' : 'Conectar'}</button>
             <button onClick={() => abrirLink(login.url)} disabled={!login.url} title="Reabrir a página de autorização">reabrir link</button>
