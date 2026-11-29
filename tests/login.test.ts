@@ -42,6 +42,15 @@ describe('LoginFlow com um comando falso', { timeout: 30000 }, () => {
     expect(f.state).toBe('done'); expect(saved).toEqual([tok]);
     expect(f.snapshot().output_tail).not.toContain('\x1b');
   });
+  it('link que chega enquanto a leitura anterior ainda roda não se perde', async () => {
+    const f = new LoginFlow({ onToken: async () => {}, readCredentialsFallback: async () => null,
+      command: `printf 'Opening browser to sign in\\xe2\\x80\\xa6\\n'; printf 'If the browser didn\\x27t open, visit: https://claude.com/cai/oauth/authorize?code=true&state=1\\nPaste code here if prompted > '; sleep 5`, timeoutMs: 15000 });
+    f.start();
+    for (let i = 0; i < 40 && f.snapshot().state !== 'awaiting_code'; i++) await new Promise(r => setTimeout(r, 100));
+    expect(f.snapshot().state).toBe('awaiting_code');
+    expect(f.snapshot().url).toMatch(/^https:\/\/claude\.com\/cai\/oauth\/authorize\?/);
+    f.cancel('fim do teste');
+  });
   it('sem token na saída vira erro, e cancelar funciona', async () => {
     // readCredentialsFallback isolado: sem ele o teste lê o ~/.claude/.credentials.json real da máquina
     // (no build da fila existe) e o fluxo termina em 'done' em vez de 'error'.

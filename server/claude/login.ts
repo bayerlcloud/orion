@@ -80,21 +80,32 @@ export class LoginFlow {
   }
 
   private scanning = false;
+  private rescan = false;
   private async scan() {
-    if (this.scanning) return;
+    // Saída que chega durante uma leitura (urlFromScreen é assíncrona) marca releitura. Antes era descartada:
+    // se o link de autorização chegava nesse meio tempo, o CLI ficava parado esperando o código e a tela
+    // presa em "iniciando" para sempre (29/11/2026).
+    if (this.scanning) { this.rescan = true; return; }
     this.scanning = true;
     try {
+      do { this.rescan = false; if (await this.scanOnce()) return; } while (this.rescan && this.state !== 'done' && this.state !== 'error');
+    } finally { this.scanning = false; }
+  }
+  /** Uma leitura da saída acumulada; true quando terminou (token achado). */
+  private async scanOnce(): Promise<boolean> {
+    {
       if (!this.url) {
-        const u = (await urlFromScreen(this.out)) ?? extractAuthUrl(this.out);
+        const u = (await comTempo(urlFromScreen(this.out))) ?? extractAuthUrl(this.out);
         if (u) { this.url = u; if (this.state === 'starting') this.state = 'awaiting_code'; }
       }
       if (this.state === 'starting' && wantsCode(this.out) && this.url) this.state = 'awaiting_code';
       if (this.state !== 'done') {
-        const t = (await tokenFromScreen(this.out)) ?? extractToken(this.out);
-        if (t) { await this.finish(t); return; }
+        const t = (await comTempo(tokenFromScreen(this.out))) ?? extractToken(this.out);
+        if (t) { await this.finish(t); return true; }
       }
       if (this.state === 'exchanging') { const err = looksLikeError(this.out.slice(-2000)); if (err && /invalid|expired|failed/i.test(err)) this.fail(err); }
-    } finally { this.scanning = false; }
+    }
+    return false;
   }
 
   submitCode(code: string): boolean {
@@ -137,4 +148,9 @@ export class LoginFlow {
     const c = this.child; this.child = null;
     if (c && !c.killed) { try { c.kill('SIGTERM'); setTimeout(() => { try { c.kill('SIGKILL'); } catch { /* já morreu */ } }, 2000).unref(); } catch { /* ignora */ } }
   }
+}
+
+/** Leitura pela tela virtual com teto: se o xterm não devolver em 2 s, vale a leitura direta do texto (null aqui). */
+function comTempo<T>(p: Promise<T | null>, ms = 2000): Promise<T | null> {
+  return Promise.race([p.catch(() => null), new Promise<null>(r => setTimeout(() => r(null), ms).unref())]);
 }
