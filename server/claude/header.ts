@@ -76,7 +76,7 @@ export function buildSystemAppend(h: SessionHeader): string {
     for (const c of h.cloudflare) lines.push(`- ${c.nome}: ${c.url} (account ${c.account_id}${c.email?.trim() ? `, e-mail ${c.email.trim()}` : ''})${c.notes.trim() ? `: ${c.notes.trim()}` : ''}`);
   }
   if (h.figma?.length) {
-    lines.push('', 'Contas Figma conectadas (OAuth; cada uma é um MCP remoto, tools mcp__<nome>__*): acesso a arquivos, componentes e bibliotecas do Figma. Convite da conta precisa existir no arquivo do cliente.');
+    lines.push('', 'Contas Figma conectadas (OAuth; tools mcp__<nome>__*: get_figma_file, get_figma_node, get_figma_image, get_figma_comments via REST API da Figma): acesso a arquivos, componentes e bibliotecas do Figma. Convite da conta precisa existir no arquivo do cliente.');
     for (const f of h.figma) lines.push(`- ${f.nome}${f.email?.trim() ? ` (${f.email.trim()})` : ''}${f.notes.trim() ? `: ${f.notes.trim()}` : ''}`);
   }
   if (h.googleCloud?.length) {
