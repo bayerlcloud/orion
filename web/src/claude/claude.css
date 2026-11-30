@@ -156,7 +156,7 @@
 /* Paridade 1:1 com o webview real (v2.1.283): cada regra abaixo cita a classe de origem. Tokens: --app-primary-
    background=--bg, --app-secondary-background/--app-tool-background=--bg2, --app-input-background=--bg2,
    --app-input-border=--line, --app-secondary-foreground=--fg2, --app-menu-background=--panel. */
-.cc-timeline { max-width: none; } /* largura toda, pedido do Danilo 29/09/2026 (igual ao plugin no Antigravity) */
+.cc-timeline { max-width: 1600px; width: 100%; margin: 0 auto; } /* trava em 1600px, pedido do Gustavo 30/11/2026 (texto não ir de ponta a ponta); substitui o "largura toda" do Danilo de 29/09/2026 */
 
 /* mensagem do usuário — userMessageContainer/userMessage_07S1Yg: inline-block (largura do conteúdo), fundo e borda de input, raio 6, padding 4px 6px. Avatar + nome são nossos (mantidos a pedido). */
 .cc-user-row { margin: 4px 0 10px; }
