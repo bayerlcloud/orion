@@ -17,7 +17,7 @@ export function avisarSessaoExpirou(path: string, status: number): void {
  * pra sempre — no compositor do chat (Composer.tsx) isso prendia `sending` em `true` e o botão
  * Enviar ficava inativo até dar F5 (achado do Danilo, 06/11/2026).
  */
-export async function api<T>(path: string, init?: RequestInit, timeoutMs = 30000): Promise<T> {
+export async function api<T>(path: string, init?: RequestInit, timeoutMs = 30000, repetir = true): Promise<T> {
   const headers = new Headers(init?.headers ?? {});
   if (init?.body !== undefined && init.body !== null && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   const ctrl = new AbortController();
@@ -39,7 +39,14 @@ export async function api<T>(path: string, init?: RequestInit, timeoutMs = 30000
   let data: unknown;
   try { data = await res.json(); }
   catch (e) {
-    if (res.ok) throw new Error('Resposta incompleta do servidor, tente de novo');
+    if (res.ok) {
+      // Conexão caiu no meio do corpo (troca de rede, aba que dormiu). Leitura pode repetir sem risco; se cair
+      // de novo, a mensagem entra no filtro de erro passageiro do painel (o próximo ciclo recupera). Envio
+      // (POST/PUT/DELETE) não repete: o servidor já pode ter feito, e a pessoa precisa saber.
+      if ((init?.method ?? 'GET') !== 'GET') throw new Error('Resposta incompleta do servidor, tente de novo');
+      if (repetir) return api<T>(path, init, timeoutMs, false);
+      throw new Error('Falha de rede (failed to fetch), tente de novo');
+    }
     data = {}; // erro sem corpo JSON válido (ex.: 405 em texto puro) — vira `erro ${status}` abaixo.
   }
   if (!res.ok) { avisarSessaoExpirou(path, res.status); throw new Error((data as any).error ?? (data as any).message ?? `erro ${res.status}`); }
