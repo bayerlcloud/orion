@@ -396,6 +396,16 @@ export default function Composer({ onSend, onStop, running, mode, onMode, effort
     window.addEventListener('beforeunload', h);
     return () => window.removeEventListener('beforeunload', h);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // O upload termina quando termina, e a pessoa pode já estar em outra aba: o anexo então mora em
+  // `draftsRef`, não no estado. Atualizar só o estado deixava a % congelada pra sempre (30/11/2026).
+  function mudarAnexo(id: string, mudanca: Partial<Pending>) {
+    setAttachments(prev => prev.map(a => a.id === id ? { ...a, ...mudanca } : a));
+    for (const [sid, d] of draftsRef.current) {
+      if (!d.attachments.some(a => a.id === id)) continue;
+      d.attachments = d.attachments.map(a => a.id === id ? { ...a, ...mudanca } : a);
+      if (sid && mudanca.uploaded) guardar(sid, d.text, uploadedOf(d.attachments));
+    }
+  }
   function addFiles(list: FileList | File[] | null | undefined) {
     let files = Array.from(list ?? []);
     if (!files.length) return;
@@ -423,13 +433,13 @@ export default function Composer({ onSend, onStop, running, mode, onMode, effort
         const f0 = p.file!;
         // Imagem grande vira JPEG de até 2048 px ANTES de subir (ver imagem.ts): 1,5 MB → ~200 KB, 60 s → 8 s.
         const f = p.isImage ? await reduzirImagem(f0) : f0;
-        if (f !== f0) setAttachments(prev => prev.map(a => a.id === p.id ? { ...a, file: f } : a));
-        const pct = (e: number, t: number) => setAttachments(prev => prev.map(a => a.id === p.id ? { ...a, progresso: Math.min(99, Math.round(e / Math.max(t, 1) * 100)) } : a));
+        if (f !== f0) mudarAnexo(p.id, { file: f });
+        const pct = (e: number, t: number) => mudarAnexo(p.id, { progresso: Math.min(99, Math.round(e / Math.max(t, 1) * 100)) });
         const r = await claudeApi.uploads([new window.File([f], pasteFilename(f.name, f.type), { type: f.type })], pct);
         const u = r.attachments[0];
-        setAttachments(prev => prev.map(a => a.id === p.id ? { ...a, ...(u ? { uploaded: u } : {}), progresso: undefined } : a));
+        mudarAnexo(p.id, { ...(u ? { uploaded: u } : {}), progresso: undefined });
       })()
-        .catch(() => { setAttachments(prev => prev.map(a => a.id === p.id ? { ...a, progresso: undefined } : a)); /* fica só no navegador; o envio tenta subir de novo */ })
+        .catch(() => { mudarAnexo(p.id, { progresso: undefined }); /* fica só no navegador; o envio tenta subir de novo */ })
         .finally(() => { uploadingRef.current.delete(p.id); });
       uploadingRef.current.set(p.id, up);
     }
@@ -457,7 +467,8 @@ export default function Composer({ onSend, onStop, running, mode, onMode, effort
       // de subir de novo aqui — os dois ao mesmo tempo competem pela mesma banda e dobram o tempo
       // numa conexão lenta (achado do Danilo, 06/11/2026: upload "ficava a eternidade" antes de enviar).
       await Promise.all(attachmentsRef.current.map(a => uploadingRef.current.get(a.id)).filter((p): p is Promise<void> => !!p));
-      const current = attachmentsRef.current;
+      // Trocou de aba durante a espera: os anexos desta mensagem estão guardados, não os da tela.
+      const current = sessionRef.current === sid ? attachmentsRef.current : draftsRef.current.get(sid ?? '')?.attachments ?? [];
       const files = current.filter(a => !a.uploaded && a.file).map(a => new window.File([a.file!], pasteFilename(a.name, a.file!.type), { type: a.file!.type }));
       const pre = uploadedOf(current);
       await onSend(t, files, pre);
