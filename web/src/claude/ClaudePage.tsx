@@ -290,12 +290,15 @@ export default function ClaudePage() {
   // modelo e aviso de conexão); quando uma aba vira ativa, o stream de fundo dela fecha e o da ativa
   // assume, recarregando o histórico por cima do que já está na tela.
   const bgStreamsRef = useRef(new Map<string, () => void>());
+  // A aba da tela baixa primeiro (30/11/2026): todas juntas somavam 23 MB comprimidos e ela ficava no
+  // carregando disputando banda com as de fundo.
+  const ativaPronta = !activeId || isDraft(activeId) || !!live[activeId];
   useEffect(() => {
     const want = new Set(tabs.filter(t => !t.draft && t.id !== activeId).map(t => t.id));
     const streams = bgStreamsRef.current;
     for (const [id, close] of streams) if (!want.has(id)) { close(); streams.delete(id); }
     for (const id of want) {
-      if (streams.has(id)) continue;
+      if (!ativaPronta || streams.has(id)) continue;
       let alive = true;
       let buffer: any[] | null = [];
       const es = new EventSource(`/api/claude/sessions/${id}/stream`);
@@ -318,7 +321,7 @@ export default function ClaudePage() {
       };
       streams.set(id, () => { alive = false; es.close(); });
     }
-  }, [tabs, activeId, refreshSessions]);
+  }, [tabs, activeId, ativaPronta, refreshSessions]);
   useEffect(() => () => { for (const close of bgStreamsRef.current.values()) close(); bgStreamsRef.current.clear(); }, []);
 
   // Reordenar abas arrastando (igual às abas do editor no Antigravity). A ordem nova vai pro
@@ -384,9 +387,9 @@ export default function ClaudePage() {
     es.onmessage = (m) => { try { const ev = JSON.parse(m.data); if (buffer) buffer.push(ev); else apply(ev); } catch { /* ignora */ } };
     // onopen dispara na primeira conexão e em cada reconexão automática do navegador: nas duas,
     // recarrega o histórico pra recuperar o que aconteceu enquanto não estava ouvindo.
-    es.onopen = () => {
-      if (dropTimer) { clearTimeout(dropTimer); dropTimer = null; }
-      setStreamStatus('connected');
+    let denovo: ReturnType<typeof setTimeout> | null = null;
+    const carregar = () => {
+      if (denovo) { clearTimeout(denovo); denovo = null; }
       buffer = buffer ?? [];
       claudeApi.get(activeId, fullRef.current.has(activeId), first).then(r => {
         if (!alive) return;
@@ -402,7 +405,12 @@ export default function ClaudePage() {
         setEffort(matchEffort(s.effort));
         // Output style: mesmo padrão do esforço acima (sempre resolve, senão o da sessão anterior vaza).
         setOutputStyle(s.output_style || 'default');
-      }).catch(e => { buffer = null; falha(e); });
+      }).catch(e => { falha(e); if (alive) denovo = setTimeout(carregar, 3000); });
+    };
+    es.onopen = () => {
+      if (dropTimer) { clearTimeout(dropTimer); dropTimer = null; }
+      setStreamStatus('connected');
+      carregar();
     };
     // Só avisa se a queda passar de 4s: deploy (restart do serviço) e piscadas de rede reconectam
     // sozinhas em 1 a 3s, e o banner aparecendo e sumindo a cada uma parecia instabilidade.
@@ -410,7 +418,7 @@ export default function ClaudePage() {
     es.onerror = () => { if (!dropTimer) dropTimer = setTimeout(() => { dropTimer = null; setStreamStatus('disconnected'); }, 4000); };
     esRef.current = es;
     return () => {
-      alive = false; if (dropTimer) clearTimeout(dropTimer); es.close(); esRef.current = null;
+      alive = false; if (dropTimer) clearTimeout(dropTimer); if (denovo) clearTimeout(denovo); es.close(); esRef.current = null;
       const tf = foraTimersRef.current[activeId]; if (tf) { clearInterval(tf); delete foraTimersRef.current[activeId]; }
     };
   }, [activeId, refreshSessions, refreshUsage, revive]);
