@@ -880,24 +880,38 @@ export default function Timeline({ events, onDecide, agentTasks, onResend, onEdi
   const rootRef = useRef<HTMLDivElement>(null);
   const topoRef = useRef<HTMLDivElement>(null);
   const ampliar = useCallback(() => setJanela(j => j + JANELA_EVENTOS), []);
-  // Âncora de rolagem: guarda a posição (no conteúdo, imune a rolagem do usuário) de um evento do meio da
-  // lista e, a cada mudança de `folded`, compensa o scrollTop pelo quanto ele andou. Cobre prepend (ampliar),
-  // deslize da janela durante o streaming e os dois no mesmo commit; o do meio sobrevive aos três casos.
+  // Âncora de rolagem (29/11/2026): a mensagem que a pessoa está lendo (a 1ª que cruza o topo da tela) e a
+  // posição dela no conteúdo. Re-medida a cada rolagem e a cada mudança de altura (ResizeObserver), não só
+  // quando `folded` muda: antes ela era medida uma vez por commit e ficava velha quando mensagens longas se
+  // recolhiam logo depois (setTall) — no evento seguinte "compensava" o que já não existia e a leitura subia
+  // milhares de px (reproduzido no headless: -6434 px com a altura total igual). Balões do usuário ficam de
+  // fora porque são sticky: a posição deles muda com a rolagem.
   const ancora = useRef<{ id: string; y: number } | null>(null);
-  useLayoutEffect(() => {
-    const sc = rootRef.current?.closest('.cc-scroll');
-    if (!sc) return;
-    const yDe = (el: HTMLElement) => el.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop;
+  const corrigir = useCallback((compensar: boolean) => {
+    const root = rootRef.current;
+    const sc = root?.closest('.cc-scroll');
+    if (!root || !sc) return;
+    const topo = sc.getBoundingClientRect().top;
+    const yDe = (el: Element) => el.getBoundingClientRect().top - topo + sc.scrollTop;
     const a = ancora.current;
-    const velho = a && document.getElementById(`ev-${a.id}`);
-    if (a && velho) sc.scrollTop += yDe(velho) - a.y;
+    const velho = compensar && a && document.getElementById(`ev-${a.id}`);
+    if (a && velho) { const d = yDe(velho) - a.y; if (Math.abs(d) > 0.5) sc.scrollTop += d; }
     ancora.current = null;
-    // Lista vazia (sessão sem evento visível) quebrava aqui com folded[0].id (27/11/2026: 8 telas brancas do usuário 3).
-    for (let i = Math.min(folded.length - 1, folded.length >> 1); i >= 0; i--) {
-      const el = document.getElementById(`ev-${folded[i].id}`);
-      if (el) { ancora.current = { id: folded[i].id, y: yDe(el) }; break; }
+    for (const el of Array.from(root.querySelectorAll('[id^="ev-"]:not(.cc-user-row)'))) {
+      if (el.getBoundingClientRect().bottom > topo) { ancora.current = { id: el.id.slice(3), y: yDe(el) }; break; }
     }
-  }, [folded]);
+  }, []);
+  useLayoutEffect(() => corrigir(true), [folded, corrigir]);
+  useEffect(() => {
+    const root = rootRef.current;
+    const sc = root?.closest('.cc-scroll');
+    if (!root || !sc) return;
+    const ro = new ResizeObserver(() => corrigir(true));
+    ro.observe(root);
+    const onScroll = () => corrigir(false);
+    sc.addEventListener('scroll', onScroll, { passive: true });
+    return () => { ro.disconnect(); sc.removeEventListener('scroll', onScroll); };
+  }, [corrigir]);
   const temEscondidos = escondidos > 0;
   useEffect(() => {
     const topo = topoRef.current;
