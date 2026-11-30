@@ -6,10 +6,11 @@ import { bloqueadoNaEvolution, evolutionConfig, NOME_CONECTOR_EVOLUTION, NOME_CO
 import { KEYS, getSetting } from '../settings.js';
 import { bloqueadoNoHttp, listarConectoresHttp } from '../tools/conectoresHttp.js';
 import { bloqueadoNoConector, contaDoConector, ehPedidoLocal, listarContasCloudflare } from '../tools/cloudflareAccounts.js';
-import { figmaUsuarioDe, trocarCodePorToken } from '../tools/figmaAccounts.js';
+import { accessTokenValido, figmaUsuarioDe, listarContasFigma, nomeConectorFigma, trocarCodePorToken } from '../tools/figmaAccounts.js';
 import { bloqueadoNoConectorGcp, contaDoConectorGcp, googleAccessTokenDe, listarContasGoogleCloud } from '../tools/googleCloudAccounts.js';
 
 const CF_API = 'https://api.cloudflare.com/client/v4';
+const FIGMA_REST_API = 'https://api.figma.com';
 const FIGMA_AUTHORIZE_URL = 'https://www.figma.com/oauth';
 const FIGMA_REDIRECT_URI = 'https://orion.bayerl.cloud/conector/figma/oauth/callback';
 // mcp:connect existe mas é restrito ao Figma MCP Catalog (clientes aprovados); app OAuth próprio não
@@ -99,6 +100,17 @@ export async function conectorRoutes(app: FastifyInstance) {
       if (http) {
         if (bloqueadoNoHttp(http, req.method, req.params['*'])) return reply.code(403).send({ error: `essa operação é bloqueada no conector ${http.nome}; faça no painel do serviço` });
         return repassar(`${http.base.replace(/\/+$/, '')}/${req.params['*']}${qs}`, { [http.header]: http.valor });
+      }
+      if (req.params.nome.startsWith('figma-')) {
+        // Mesma conta/token do MCP in-process (figmaTool.ts), aqui pro BayerlPress (backend sem sessão/IA)
+        // chamar a REST API da Figma direto, ex.: /conector/figma-bayerl/v1/files/:key.
+        const contaFigma = (await listarContasFigma(app.pool)).find(c => nomeConectorFigma(c.label) === req.params.nome);
+        if (!contaFigma) return reply.code(404).send({ error: `conta Figma ${req.params.nome} não existe; conecte na aba Tools` });
+        const clientId = await getSetting(app.pool, KEYS.figmaClientId);
+        const clientSecret = await getSetting(app.pool, KEYS.figmaClientSecret);
+        const token = await accessTokenValido(app.pool, contaFigma, clientId, clientSecret);
+        if (!token) return reply.code(502).send({ error: 'não foi possível renovar o token do Figma; reconecte a conta na aba Tools' });
+        return repassar(`${FIGMA_REST_API}/${req.params['*']}${qs}`, { Authorization: `Bearer ${token}` });
       }
       const gcp = contaDoConectorGcp(req.params.nome, await listarContasGoogleCloud(app.pool));
       if (gcp) {
