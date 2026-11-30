@@ -2,8 +2,11 @@ import type { Pool } from 'pg';
 
 /** Conta Figma conectada via OAuth (aba Tools). Diferente de GitHub/Cloudflare: não é token colado à mão,
  *  é authorization_code trocado por access_token + refresh_token (expira em ~1h). Uma linha por conta;
- *  cada uma vira o MCP remoto oficial do Figma (https://mcp.figma.com/mcp) via proxy local que injeta o
- *  Bearer e renova o token sozinho. Criada aqui (e não em migrations.ts) para não disputar o arquivo com outros agentes. */
+ *  cada uma vira um MCP in-process (figmaTool.ts) que chama a REST API da Figma com esse token.
+ *  O MCP remoto oficial (https://mcp.figma.com/mcp) exige o scope `mcp:connect`, restrito a uma lista
+ *  fechada de clientes aprovados (Figma MCP Catalog); app OAuth próprio não consegue pedir esse scope
+ *  (a Figma recusa com "Invalid scopes for app"), por isso o caminho é REST + tools locais, não proxy.
+ *  Criada aqui (e não em migrations.ts) para não disputar o arquivo com outros agentes. */
 export async function ensureFigmaAccountsTable(pool: Pool): Promise<void> {
   await pool.query(`CREATE TABLE IF NOT EXISTS figma_accounts (
     id SERIAL PRIMARY KEY, label TEXT NOT NULL UNIQUE, email TEXT NOT NULL DEFAULT '',
@@ -18,7 +21,7 @@ export async function listarContasFigma(pool: Pool): Promise<FigmaAccount[]> {
   return rows;
 }
 
-/** Nome do conector/MCP: figma-<label em slug>. O proxy fica em /conector/figma-<slug>/mcp, as tools em mcp__figma-<slug>__*. */
+/** Nome do MCP in-process: figma-<label em slug>. As tools da sessão ficam mcp__figma-<slug>__*. */
 export function nomeConectorFigma(label: string): string {
   const slug = label.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
   return `figma-${slug || 'conta'}`;
@@ -86,13 +89,15 @@ export async function salvarTokensFigma(pool: Pool, id: number, tokens: FigmaTok
     [tokens.accessToken, tokens.refreshToken, tokens.expiresAt, id]);
 }
 
-export type HttpMcpServerConfig = { type: 'http'; url: string; headers: Record<string, string> };
-
-/** Um MCP por conta, apontando pro proxy local (não direto pro mcp.figma.com: o proxy injeta o Bearer e renova o token). */
-export function figmaMcpServers(contas: Pick<FigmaAccount, 'label'>[], baseUrl: string): Record<string, HttpMcpServerConfig> {
-  const out: Record<string, HttpMcpServerConfig> = {};
-  for (const c of contas) out[nomeConectorFigma(c.label)] = { type: 'http', url: `${baseUrl}/conector/${nomeConectorFigma(c.label)}/mcp`, headers: {} };
-  return out;
+/** Garante um access_token válido para a conta: se faltar <60s para expirar, renova e persiste antes de usar.
+ *  null quando falta client_id/secret nas settings ou a Figma recusa o refresh (aí a conta precisa ser reconectada). */
+export async function accessTokenValido(pool: Pool, conta: FigmaAccount, clientId: string | null, clientSecret: string | null): Promise<string | null> {
+  if (!figmaTokenExpirado(conta.expires_at)) return conta.access_token;
+  if (!clientId || !clientSecret) return null;
+  const novo = await renovarTokenFigma(conta.refresh_token, clientId, clientSecret);
+  if (!novo) return null;
+  await salvarTokensFigma(pool, conta.id, novo);
+  return novo.accessToken;
 }
 
 export type FigmaNoHeader = { nome: string; email: string; notes: string };

@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { Readable } from 'node:stream';
 import { randomBytes } from 'node:crypto';
 import { GITHUB_MCP_UPSTREAM, listarContasGithub, nomeMcpGithub } from '../tools/githubAccounts.js';
@@ -6,50 +6,17 @@ import { bloqueadoNaEvolution, evolutionConfig, NOME_CONECTOR_EVOLUTION, NOME_CO
 import { KEYS, getSetting } from '../settings.js';
 import { bloqueadoNoHttp, listarConectoresHttp } from '../tools/conectoresHttp.js';
 import { bloqueadoNoConector, contaDoConector, ehPedidoLocal, listarContasCloudflare } from '../tools/cloudflareAccounts.js';
-import {
-  figmaTokenExpirado, figmaUsuarioDe, listarContasFigma, nomeConectorFigma, renovarTokenFigma,
-  salvarTokensFigma, trocarCodePorToken, type FigmaAccount,
-} from '../tools/figmaAccounts.js';
+import { figmaUsuarioDe, trocarCodePorToken } from '../tools/figmaAccounts.js';
 import { bloqueadoNoConectorGcp, contaDoConectorGcp, googleAccessTokenDe, listarContasGoogleCloud } from '../tools/googleCloudAccounts.js';
 
 const CF_API = 'https://api.cloudflare.com/client/v4';
-const FIGMA_MCP_URL = 'https://mcp.figma.com/mcp';
 const FIGMA_AUTHORIZE_URL = 'https://www.figma.com/oauth';
 const FIGMA_REDIRECT_URI = 'https://orion.bayerl.cloud/conector/figma/oauth/callback';
-const FIGMA_SCOPE = 'current_user:read,file_content:read,file_metadata:read,library_content:read,team_library_content:read,mcp:connect';
+// mcp:connect existe mas é restrito ao Figma MCP Catalog (clientes aprovados); app OAuth próprio não
+// consegue pedir esse scope (a Figma recusa com "Invalid scopes for app"). Por isso o acesso é via
+// REST API normal (figmaTool.ts chamando api.figma.com), que esses escopos já cobrem.
+const FIGMA_SCOPE = 'current_user:read,file_content:read,file_metadata:read,library_content:read,team_library_content:read';
 const FIGMA_STATE_COOKIE = 'figma_oauth_state';
-
-/** Garante um access_token válido para a conta: se faltar <60s para expirar, renova e persiste antes de usar. */
-async function tokenFigmaValido(app: FastifyInstance, conta: FigmaAccount): Promise<string | null> {
-  if (!figmaTokenExpirado(conta.expires_at)) return conta.access_token;
-  const clientId = await getSetting(app.pool, KEYS.figmaClientId);
-  const clientSecret = await getSetting(app.pool, KEYS.figmaClientSecret);
-  if (!clientId || !clientSecret) return null;
-  const novo = await renovarTokenFigma(conta.refresh_token, clientId, clientSecret);
-  if (!novo) return null;
-  await salvarTokensFigma(app.pool, conta.id, novo);
-  return novo.accessToken;
-}
-
-/** Repassa a chamada JSON-RPC/SSE pro MCP remoto do Figma com o Bearer dado. Devolve a Response crua (sem consumir o body). */
-function chamarFigmaMcp(req: FastifyRequest, token: string): Promise<Response> {
-  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
-  for (const h of ['content-type', 'accept', 'mcp-session-id', 'mcp-protocol-version']) {
-    const v = req.headers[h];
-    if (typeof v === 'string') headers[h] = v;
-  }
-  const temCorpo = req.method !== 'GET' && req.body !== undefined && req.body !== null;
-  const corpo = temCorpo ? (typeof req.body === 'string' ? req.body : JSON.stringify(req.body)) : undefined;
-  return fetch(FIGMA_MCP_URL, { method: req.method, headers, body: corpo });
-}
-
-/** Repassa a resposta do Figma pro cliente em stream (SSE do MCP não pode ser bufferizado). */
-function pipeResposta(reply: FastifyReply, r: Response) {
-  reply.hijack();
-  reply.raw.writeHead(r.status, { 'content-type': r.headers.get('content-type') ?? 'application/json' });
-  if (!r.body) { reply.raw.end(); return; }
-  Readable.fromWeb(r.body as any).pipe(reply.raw);
-}
 
 /** Proxy local dos conectores simples: a sessão chama /conector/<nome>/<caminho da API> sem token e o Orion
  *  injeta o Bearer da conta (ou a apikey, na Evolution). Não tem login: só aceita pedido direto em loopback (o que vem pelo Caddy traz
@@ -132,20 +99,6 @@ export async function conectorRoutes(app: FastifyInstance) {
       if (http) {
         if (bloqueadoNoHttp(http, req.method, req.params['*'])) return reply.code(403).send({ error: `essa operação é bloqueada no conector ${http.nome}; faça no painel do serviço` });
         return repassar(`${http.base.replace(/\/+$/, '')}/${req.params['*']}${qs}`, { [http.header]: http.valor });
-      }
-      if (req.params.nome.startsWith('figma-')) {
-        const contaFigma = (await listarContasFigma(app.pool)).find(c => nomeConectorFigma(c.label) === req.params.nome);
-        if (!contaFigma) return reply.code(404).send({ error: `conta Figma ${req.params.nome} não existe; conecte na aba Tools` });
-        const token = await tokenFigmaValido(app, contaFigma);
-        if (!token) return reply.code(502).send({ error: 'não foi possível renovar o token do Figma; reconecte a conta na aba Tools' });
-        let r = await chamarFigmaMcp(req, token);
-        if (r.status === 401) {
-          const clientId = await getSetting(app.pool, KEYS.figmaClientId);
-          const clientSecret = await getSetting(app.pool, KEYS.figmaClientSecret);
-          const novo = clientId && clientSecret ? await renovarTokenFigma(contaFigma.refresh_token, clientId, clientSecret) : null;
-          if (novo) { await salvarTokensFigma(app.pool, contaFigma.id, novo); r = await chamarFigmaMcp(req, novo.accessToken); }
-        }
-        return pipeResposta(reply, r);
       }
       const gcp = contaDoConectorGcp(req.params.nome, await listarContasGoogleCloud(app.pool));
       if (gcp) {
