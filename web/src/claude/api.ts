@@ -1,11 +1,11 @@
-import { api } from '../api';
+import { api, avisarSessaoExpirou } from '../api';
 import type { Row } from './live';
 import type { RealUsage } from './mapper';
 import type { HookListing, SkillEntry } from './types';
 
 export type ApiSession = {
   id: string; title: string; status: 'running' | 'waiting' | 'idle' | 'error'; input_tokens: number | string; output_tokens: number | string; turns: number; model: string | null;
-  permission_mode: string; effort: string | null; cwd: string; last_error: string | null; archived?: boolean; created_at: string; updated_at: string;
+  permission_mode: string; effort: string | null; cwd: string; last_error: string | null; archived?: boolean; pinned?: boolean; private?: boolean; created_at: string; updated_at: string;
   user_id: number; user_name: string; project_slug: string | null; project_name: string | null; pending: number;
   /** Pasta nomeada manual desta sessão (`claude_sessions.group_id`) — `null` quando está solta ("Sem pasta"). Ver PARIDADE.md item 12 da seção 13. */
   group_id: string | null;
@@ -13,7 +13,11 @@ export type ApiSession = {
    * de UMA sessão (`SELECT s.*`), não na listagem; ver PARIDADE-marketplace.md. */
   output_style?: string | null;
 };
-export type Project = { id: number; slug: string; name: string; path: string; rules: string | null };
+export type Project = { id: number; slug: string; name: string; path: string; rules: string | null; temPreview: boolean; productionUrl: string | null };
+/** Resumo "Enquanto você estava fora" (GET da sessão): até 3 linhas; `ate_seq` = último result coberto, chave do X em localStorage. */
+export type Fora = { texto: string; ate_seq: number };
+/** `pendente`: o servidor está gerando em segundo plano; o front faz polling em `claudeApi.fora`. */
+export type ForaResposta = Fora | { pendente: true; ate_seq?: number } | null;
 /** Pasta nomeada manual de sessões (`GET /api/claude/session-groups`) — ver PARIDADE.md item 12 da seção 13. */
 export type ApiSessionGroup = { id: string; name: string; created_at: string };
 export type Mode = 'acceptEdits' | 'default' | 'plan' | 'auto';
@@ -42,36 +46,92 @@ export type PermissionBehavior = 'allow' | 'ask' | 'deny';
 export type PermissionScope = 'user' | 'project';
 export type PermissionRuleSet = { allow: string[]; ask: string[]; deny: string[] };
 
+export type Progresso = (enviado: number, total: number) => void;
+
+/**
+ * `multipart/form-data` com timeout e PROGRESSO de subida (XMLHttpRequest: `fetch` não expõe o
+ * progresso do envio). Medido em 12/11/2026: a subida do celular é 27 KB/s; sem barra, um anexo de
+ * 1,5 MB (60 s) parecia "não ir". 401 avisa o App como no helper `api()` (login expirado).
+ */
+function fetchForm<T>(path: string, fd: FormData, timeoutMs = 120000, onProgress?: Progresso): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', path);
+    x.withCredentials = true;
+    x.timeout = timeoutMs;
+    if (onProgress) x.upload.onprogress = ev => { if (ev.lengthComputable) onProgress(ev.loaded, ev.total); };
+    x.onload = () => {
+      let data: any;
+      // Mesmo risco do helper genérico em ../api.ts: corpo cortado num 200 (mobile voltando de muito
+      // tempo em segundo plano) não pode virar objeto vazio fingindo sucesso.
+      try { data = JSON.parse(x.responseText); }
+      catch { if (x.status >= 200 && x.status < 300) return reject(new Error('Resposta incompleta do servidor, tente de novo')); data = {}; }
+      if (x.status >= 200 && x.status < 300) return resolve(data as T);
+      avisarSessaoExpirou(path, x.status);
+      reject(new Error(data.error ?? data.message ?? `erro ${x.status}`));
+    };
+    x.onerror = () => reject(new Error('Falha de rede no envio, tente de novo'));
+    x.ontimeout = () => reject(new Error('Tempo esgotado, tente de novo'));
+    x.onabort = () => reject(new Error('Envio cancelado'));
+    x.send(fd);
+  });
+}
+
+export const TURNOS_INICIAIS = 20;
+
+/** Mesmo limite do server (UPLOAD_MAX_FILES em server/routes/claude.ts): acima disso o upload inteiro é recusado como "anexo inválido". */
+export const ANEXOS_MAX = 20;
+
 export const claudeApi = {
   status: () => api<{ logged_in: boolean; home: string; version: string; linux_user: string | null }>('/api/claude/status'),
   me: () => api<{ user: Me }>('/api/me'),
   projects: () => api<{ projects: Project[] }>('/api/claude/projects'),
-  sessions: () => api<{ sessions: ApiSession[] }>('/api/claude/sessions'),
+  /** `motor`: 'offline' = motor de sessões (orion-runner) reiniciando; o painel mostra a faixa e as sessões voltam sozinhas. */
+  sessions: () => api<{ sessions: ApiSession[]; motor?: 'online' | 'offline' }>('/api/claude/sessions'),
+  searchSessions: (q: string) => api<{ sessionIds: string[] }>(`/api/claude/sessions/search?q=${encodeURIComponent(q)}`),
   uiState: () => api<{ tabs: string[]; active_id: string | null }>('/api/claude/ui-state'),
   saveUiState: (b: { tabs: string[]; active_id: string | null; client?: string }) => api<{ ok: true }>('/api/claude/ui-state', { method: 'PUT', body: JSON.stringify(b) }),
   usage: () => api<{ usage: { id: number; name: string; tokens_5h: string; tokens_7d: string; tokens_total: string; sessions: string }[]; real: RealUsage; by_model?: { model: string | null; tokens: string }[] }>('/api/claude/usage'),
   /** `worktree_name`: cria um git worktree novo (branch `feature/<nome>`) e a sessão já nasce com `cwd` apontando pra ele — ver PARIDADE.md seção 14. Ausente/vazio = sessão normal na raiz do projeto, como sempre foi. */
   create: (b: { project_id: number | null; prompt: string; permission_mode: Mode; model?: string; effort?: EffortChoice; attachments?: Attachment[]; worktree_name?: string }) => api<{ id: string; title: string }>('/api/claude/sessions', { method: 'POST', body: JSON.stringify(b) }),
-  get: (id: string) => api<{ session: ApiSession; events: Row[]; pending: { id: string; toolName: string }[] }>(`/api/claude/sessions/${id}`),
+  // Sem `full`: só as últimas TURNOS_INICIAIS mensagens (o resto vem com "Carregar anteriores").
+  // `abrindo`: a pessoa está abrindo a sessão de fato (1ª carga da aba ativa); o servidor marca a vista e
+  // pode gerar o resumo "Enquanto você estava fora" (`fora`). Reconexão e abas de fundo não mandam.
+  get: (id: string, full = false, abrindo = false) => api<{ session: ApiSession; events: Row[]; pending: { id: string; toolName: string }[]; hidden_turns?: number; fora?: ForaResposta }>(
+    `/api/claude/sessions/${id}${(q => q ? `?${q}` : '')(new URLSearchParams({ ...(full ? {} : { turnos: String(TURNOS_INICIAIS) }), ...(abrindo ? { abrindo: '1' } : {}) }).toString())}`),
+  /** Fim de turno com a aba ativa: a pessoa viu, então conta como vista (ver fora.ts no servidor). */
+  vista: (id: string) => api<{ ok: true }>(`/api/claude/sessions/${id}/vista`, { method: 'POST' }),
+  /** Polling do resumo "Enquanto você estava fora" (só leitura): resumo pronto, `pendente` ou null. */
+  fora: (id: string) => api<ForaResposta>(`/api/claude/sessions/${id}/fora`),
   send: (id: string, b: { prompt: string; permission_mode?: Mode; model?: string; effort?: EffortChoice; attachments?: Attachment[] }) => api<{ ok: true; queued: boolean }>(`/api/claude/sessions/${id}/messages`, { method: 'POST', body: JSON.stringify(b) }),
   // Upload multipart: não passa pelo helper `api` (que forçaria Content-Type JSON); o navegador define o boundary.
+  files: (q: string, where: { session?: string; project?: number | null }) => {
+    const p = new URLSearchParams({ q });
+    if (where.session) p.set('session', where.session);
+    if (where.project != null) p.set('project', String(where.project));
+    return api<{ files: string[] }>(`/api/claude/files?${p}`);
+  },
   drafts: () => api<{ drafts: Record<string, { text: string; attachments: Attachment[] }> }>('/api/claude/drafts'),
   saveDraft: (id: string, text: string, attachments: Attachment[]) => api<{ ok: true }>(`/api/claude/drafts/${id}`, { method: 'PUT', body: JSON.stringify({ text, attachments }) }),
-  transcribe: async (audio: Blob, filename: string): Promise<{ text: string; engine: string }> => {
+  // `fetchForm`: mesmo timeout do helper `api()` (ver api.ts) — sem isso, upload/transcrição numa
+  // rede travada prendia o `await` pra sempre, e o botão Enviar do compositor ficava inativo até F5
+  // (achado do Danilo, 06/11/2026). multipart não passa por `api()` (que forçaria Content-Type JSON).
+  transcribe: async (audio: Blob, filename: string, onProgress?: Progresso): Promise<{ text: string; engine: string }> => {
     const fd = new FormData();
     fd.append('file', audio, filename);
-    const res = await fetch('/api/claude/transcribe', { method: 'POST', body: fd, credentials: 'same-origin' });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error((data as any).error ?? `erro ${res.status}`);
-    return data as { text: string; engine: string };
+    return fetchForm('/api/claude/transcribe', fd, 120000, onProgress);
   },
-  uploads: async (files: File[]): Promise<{ attachments: Attachment[] }> => {
+  // Ditado em pedaços (ver rotas em server/routes/claude.ts): sobe enquanto grava; `transcribeFim` dispara a transcrição única.
+  transcribePedaco: async (id: string, seq: number, audio: Blob, filename: string): Promise<{ ok: true; bytes: number }> => {
+    const fd = new FormData();
+    fd.append('file', audio, filename);
+    return fetchForm(`/api/claude/transcribe/pedaco?id=${encodeURIComponent(id)}&seq=${seq}`, fd, 60000);
+  },
+  transcribeFim: (id: string, filename: string) => api<{ text: string; engine: string }>('/api/claude/transcribe/fim', { method: 'POST', body: JSON.stringify({ id, filename }) }, 120000),
+  uploads: async (files: File[], onProgress?: Progresso): Promise<{ attachments: Attachment[] }> => {
     const fd = new FormData();
     for (const f of files) fd.append('file', f, f.name);
-    const res = await fetch('/api/claude/uploads', { method: 'POST', body: fd, credentials: 'same-origin' });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error((data as any).error ?? `erro ${res.status}`);
-    return data as { attachments: Attachment[] };
+    return fetchForm('/api/claude/uploads', fd, 120000, onProgress);
   },
   permission: (id: string, b: { approval_id: string; decision: 'allow' | 'allow_always' | 'deny' | 'answer'; message?: string }) => api<{ ok: true }>(`/api/claude/sessions/${id}/permission`, { method: 'POST', body: JSON.stringify(b) }),
   /**
@@ -91,6 +151,8 @@ export const claudeApi = {
   stop: (id: string) => api<{ ok: true }>(`/api/claude/sessions/${id}/stop`, { method: 'POST' }),
   rename: (id: string, title: string) => api<{ ok: true }>(`/api/claude/sessions/${id}/rename`, { method: 'POST', body: JSON.stringify({ title }) }),
   archive: (id: string, archived: boolean) => api<{ ok: true; archived: boolean }>(`/api/claude/sessions/${id}/archive`, { method: 'POST', body: JSON.stringify({ archived }) }),
+  pin: (id: string, pinned: boolean) => api<{ ok: true; pinned: boolean }>(`/api/claude/sessions/${id}/pin`, { method: 'POST', body: JSON.stringify({ pinned }) }),
+  private: (id: string, priv: boolean) => api<{ ok: true; private: boolean }>(`/api/claude/sessions/${id}/private`, { method: 'POST', body: JSON.stringify({ private: priv }) }),
   remove: (id: string) => api<{ ok: true }>(`/api/claude/sessions/${id}`, { method: 'DELETE' }),
   /**
    * Painel de skills + lista de hooks (PARIDADE.md seção 13, itens 10/11; `SkillsHooksPanel.tsx`).
@@ -206,10 +268,11 @@ export function matchEffort(effort: string | null | undefined): EffortChoice {
  * não existe Query nenhuma pra perguntar (ver PARIDADE.md, seção 5).
  */
 export type ModelAlias = 'default' | 'sonnet' | 'opus' | 'haiku' | 'fable';
-/** Padrão de toda sessão nova (Danilo, 01/10/2026): Opus Médio. Aba rascunho SEMPRE volta pra cá
- * (ver ClaudePage.tsx): o estado do seletor é um só por página, e sem o reset o modelo/esforço da
- * última sessão aberta (ex.: Fable Ultracode) vazava pra sessão nova de quem clicava em "Nova". */
-export const NOVA_SESSAO = { model: 'opus' as ModelAlias, effort: 'medium' as EffortChoice, outputStyle: 'default' };
+/** Padrão de toda sessão nova (Danilo, 04/10/2026: trocou Opus por Sonnet Médio, pra economizar;
+ * sobe quando quiser no próprio seletor). Aba rascunho SEMPRE volta pra cá (ver ClaudePage.tsx): o
+ * estado do seletor é um só por página, e sem o reset o modelo/esforço da última sessão aberta
+ * (ex.: Fable Ultracode) vazava pra sessão nova de quem clicava em "Nova". */
+export const NOVA_SESSAO = { model: 'sonnet' as ModelAlias, effort: 'medium' as EffortChoice, outputStyle: 'default' };
 export const MODEL_LABEL: Record<ModelAlias, string> = { default: 'Padrão', sonnet: 'Sonnet', opus: 'Opus', haiku: 'Haiku', fable: 'Fable' };
 /** Ordem do seletor (Danilo, 01/10/2026): do mais leve ao mais forte, sem "Padrão" por enquanto. */
 export const MODEL_ORDER: ModelAlias[] = ['haiku', 'sonnet', 'opus', 'fable'];
@@ -220,8 +283,8 @@ export const MODEL_ORDER: ModelAlias[] = ['haiku', 'sonnet', 'opus', 'fable'];
  * substring (case-insensitive) contra cada alias conhecido; sem match ou sem modelo, `'default'`.
  */
 export function matchModelAlias(model: string | null | undefined): ModelAlias {
-  // Sem modelo conhecido = padrão do sistema (Opus, decisão 01/10/2026), nunca "Padrão".
-  if (!model) return 'opus';
+  // Sem modelo conhecido = padrão do sistema (Sonnet, decisão 04/10/2026), nunca "Padrão".
+  if (!model) return 'sonnet';
   const m = model.toLowerCase();
   for (const alias of MODEL_ORDER) if (m.includes(alias)) return alias;
   return 'default'; // id desconhecido: quem exibe decide (custo mostra o id cru, seletor mostra Opus)

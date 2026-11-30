@@ -1,6 +1,10 @@
+// Modo antigo (processo por turno): estes testes descrevem o ciclo de UM query() por turno. O processo
+// quente (vários turnos num query()) tem testes próprios em runnerQuente.test.ts.
+process.env.ORION_PROCESSO_QUENTE_MS = '0';
 import { describe, it, expect } from 'vitest';
 import { resultTokens, Runner, CUTUCAO, type Store, type LiveEvent, type QueryFn } from '../server/claude/runner';
 import { buildSystemAppend, prefixPrompt, titleFromPrompt, FRASE_TOOL, REGRA_LINHAS_MAX, type MemoriaDecisao, type MemoriaRegra } from '../server/claude/header';
+import { fakeQuery } from './helpers/sdkFalso';
 
 function memStore() {
   const events: { sessionId: string; type: string; payload: any }[] = [];
@@ -17,55 +21,6 @@ function memStore() {
 
 const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
 async function until(fn: () => boolean, ms = 2000) { const t0 = Date.now(); while (!fn()) { if (Date.now() - t0 > ms) throw new Error('timeout'); await wait(5); } }
-
-/**
- * SDK falso: emite init, pede permissão para Bash, devolve texto e result. `commands`, quando
- * passado, expõe `supportedCommands()` no objeto Query devolvido (como o SDK real faz, mas os outros
- * testes deste arquivo — sem essa opção — reproduzem de propósito um fake "burro" sem métodos de
- * controle, pra garantir que o runner nunca quebra chamando um método que não existe).
- * `commandsChanged`, quando passado, emite um `system/commands_changed` (push do SDK) no meio do turno.
- * `liveControls`, quando passado, expõe `setPermissionMode`/`setModel`/`applyFlagSettings` no objeto
- * Query devolvido (mesmo padrão defensivo de `commands` acima) — cada chamada é registrada em
- * `liveCalls` (devolvido junto de `fn`/`calls`) pra os testes de `setPermissionModeLive`/
- * `setModelLive`/`setEffortLive` conferirem o que foi chamado, com quais argumentos.
- */
-function fakeQuery(opts: { askPermission?: boolean; fail?: boolean; slow?: number; commands?: any[]; commandsChanged?: any[]; liveControls?: boolean; result?: string } = {}): { fn: QueryFn; calls: any[]; liveCalls: any[] } {
-  const calls: any[] = [];
-  const liveCalls: any[] = [];
-  const fn: QueryFn = ({ prompt: entrada, options }) => {
-    const call: any = { prompt: undefined, options }; calls.push(call);
-    async function* gen() {
-      // O runner sempre manda a entrada viva (streaming); o fake lê só a primeira mensagem.
-      let prompt: any = entrada;
-      if (typeof entrada !== 'string') for await (const msg of entrada) { prompt = msg.message.content; break; }
-      call.prompt = prompt;
-      yield { type: 'system', subtype: 'init', model: 'claude-test', cwd: options?.cwd, session_id: options?.sessionId ?? options?.resume } as any;
-      if (opts.commandsChanged) yield { type: 'system', subtype: 'commands_changed', commands: opts.commandsChanged } as any;
-      yield { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'oi' } } } as any;
-      if (opts.slow) await wait(opts.slow);
-      if (options?.signal?.aborted || options?.abortController?.signal.aborted) throw new Error('aborted');
-      if (opts.askPermission && options?.canUseTool) {
-        // toolUseID: campo real do SDK (options do canUseTool, sdk.d.ts) — fixture fixo pra poder
-        // afirmar, no teste novo abaixo, que o runner repassa esse id (não descarta mais, ver
-        // PARIDADE.md "padrão de mensagens diferente do plugin").
-        const r = await options.canUseTool('Bash', { command: 'ls' }, { signal: options.abortController!.signal, suggestions: [{ type: 'addRules', rules: [{ toolName: 'Bash' }], behavior: 'allow', destination: 'session' } as any], toolUseID: 'toolu_fixture_bash' } as any);
-        yield { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: r.behavior === 'allow' ? 'permitido' : `negado: ${(r as any).message}` }] } } as any;
-      }
-      if (opts.fail) throw new Error('falhou de propósito');
-      yield { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: `eco: ${prompt}` }] } } as any;
-      yield { type: 'result', subtype: 'success', is_error: false, num_turns: 1, duration_ms: 5, usage: { input_tokens: 120, output_tokens: 30 }, ...(opts.result !== undefined ? { result: opts.result } : {}) } as any;
-    }
-    const g = gen();
-    if (opts.commands) (g as any).supportedCommands = async () => opts.commands;
-    if (opts.liveControls) {
-      (g as any).setPermissionMode = async (mode: string) => { liveCalls.push({ type: 'setPermissionMode', mode }); };
-      (g as any).setModel = async (model?: string) => { liveCalls.push({ type: 'setModel', model }); };
-      (g as any).applyFlagSettings = async (settings: any) => { liveCalls.push({ type: 'applyFlagSettings', settings }); };
-    }
-    return g as any;
-  };
-  return { fn, calls, liveCalls };
-}
 
 const base = { cwd: '/tmp/x', permissionMode: 'acceptEdits' as const, systemAppend: 'h' };
 
@@ -286,6 +241,23 @@ describe('Runner', () => {
     expect(m.sessions.get('s8').lastError).toBe('Interrompido pelo usuário');
   });
 
+  it('stop derruba o scope da sessão (filhos órfãos do claude); fim normal nunca chama (27/11/2026)', async () => {
+    const parados: { id: string; env: Record<string, string> }[] = [];
+    const pararScope = (id: string, env: Record<string, string>) => { parados.push({ id, env }); };
+    const m = memStore(); const q = fakeQuery({ slow: 200 });
+    const r = new Runner({ queryFn: q.fn, store: m.store, pararScope });
+    r.startTurn({ ...base, sessionId: 's8z', prompt: 'x', isNew: true });
+    await until(() => r.status('s8z') === 'running');
+    await r.stop('s8z');
+    await until(() => m.sessions.get('s8z')?.status === 'idle', 3000);
+    expect(parados.map(p => p.id)).toEqual(['s8z']);
+    expect(parados[0].env.ORION_SESSION_ID).toBe('s8z'); expect(parados[0].env.XDG_RUNTIME_DIR).toMatch(/^\/run\/user\/\d+$/);
+    const q2 = fakeQuery(); const r2 = new Runner({ queryFn: q2.fn, store: m.store, pararScope });
+    r2.startTurn({ ...base, sessionId: 's8y', prompt: 'x', isNew: true });
+    await until(() => m.sessions.get('s8y')?.status === 'idle', 3000);
+    expect(parados.length).toBe(1);
+  });
+
   it('stop persiste um evento "interrupted" (nunca "error") com o texto parcial já gerado — bug corrigido 28/09/2026: antes esse texto se perdia pra sempre, porque mensagens parciais nunca são gravadas em claude_events e o catch de run() só gravava um "error" genérico sem o texto', async () => {
     // fakeQuery sem askPermission emite o stream_event de texto parcial ('oi') antes do wait(slow) e
     // do checkpoint de aborted — então, no momento do stop(), esse texto já está acumulado no runner.
@@ -327,6 +299,33 @@ describe('Runner', () => {
     const ev = m.events.find(e => e.sessionId === 's8c' && e.type === 'interrupted');
     expect(ev).toBeTruthy();
     expect(ev!.payload).toMatchObject({ message: 'Interrompido pelo usuário', duringTool: true, partialText: 'vou rodar um comando' });
+  });
+
+  it('SDK aborta um pedido de permissão pendente (signal): sai um permission_resolved deny ao vivo e persistido, sem pendência fantasma', async () => {
+    const m = memStore();
+    const fn: QueryFn = ({ options }) => {
+      async function* gen() {
+        yield { type: 'system', subtype: 'init', model: 'm' } as any;
+        const ac = new AbortController();
+        const pedido = options!.canUseTool!('Bash', { command: 'ls' }, { signal: ac.signal, suggestions: [], toolUseID: 't1' } as any);
+        await wait(20);
+        ac.abort(); // o SDK desistiu da ferramenta; o canUseTool nunca resolve
+        void pedido;
+        yield { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'segui sem a ferramenta' }] } } as any;
+        yield { type: 'result', subtype: 'success', is_error: false, num_turns: 1, duration_ms: 1 } as any;
+      }
+      return gen() as any;
+    };
+    const r = new Runner({ queryFn: fn, store: m.store });
+    const seen: LiveEvent[] = []; r.subscribe('s8d', e => seen.push(e));
+    r.startTurn({ ...base, sessionId: 's8d', prompt: 'x', isNew: true });
+    await until(() => r.status('s8d') === 'waiting');
+    const req = seen.find(e => e.type === 'permission_request') as any;
+    await until(() => m.sessions.get('s8d')?.status === 'idle', 3000);
+    expect(r.pendingPermissions('s8d')).toEqual([]);
+    expect(seen.filter(e => e.type === 'permission_resolved')).toEqual([{ type: 'permission_resolved', id: req.id, decision: 'deny' }]);
+    expect(m.events.filter(e => e.type === 'permission_resolved').map(e => e.payload)).toEqual([{ id: req.id, decision: 'deny' }]);
+    expect(m.approvals.get(req.id).decision).toBe('deny');
   });
 
   it('sem Query.supportedCommands() (fake burro, como todos os outros testes acima): commandsFor fica [] e nada quebra', async () => {
@@ -508,9 +507,10 @@ describe('header com memórias por nível (injeção das decisões de 28/09/2026
 });
 
 describe('resultTokens', () => {
-  it('soma o modelUsage de todos os modelos; sem ele, usa o usage agregado', () => {
-    expect(resultTokens({ modelUsage: { a: { inputTokens: 10, outputTokens: 2 }, b: { inputTokens: 5 } }, usage: { input_tokens: 999 } })).toEqual({ input: 15, output: 2 });
+  it('usage do turno manda (entrada inclui cache); modelUsage acumulado só sem usage', () => {
+    expect(resultTokens({ modelUsage: { a: { inputTokens: 210_000, outputTokens: 1_000_000 } }, usage: { input_tokens: 2, cache_read_input_tokens: 20_041, cache_creation_input_tokens: 7, output_tokens: 28 } })).toEqual({ input: 20_050, output: 28 });
     expect(resultTokens({ usage: { input_tokens: 7, output_tokens: 3 } })).toEqual({ input: 7, output: 3 });
+    expect(resultTokens({ modelUsage: { a: { inputTokens: 10, outputTokens: 2 }, b: { inputTokens: 5 } } })).toEqual({ input: 15, output: 2 });
     expect(resultTokens({})).toEqual({ input: 0, output: 0 });
   });
 

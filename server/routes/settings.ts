@@ -1,6 +1,8 @@
 import type { FastifyInstance } from 'fastify';
+import { randomBytes } from 'node:crypto';
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import { KEYS, deleteSetting, ensureSettingsTable, getSetting, looksLikeClaudeToken, maskToken, sdkEnv, setSetting } from '../settings.js';
+import { KEYS, deleteSetting, ensureSettingsTable, getOrCreateMcpToken, getSetting, looksLikeClaudeToken, maskToken, sdkEnv, setSetting } from '../settings.js';
+import { looksLikeAuthCode } from '../claude/loginParse.js';
 import { LoginFlow } from '../claude/login.js';
 import { readClaudeCredentials, credentialsPath } from '../claude/credentialsFile.js';
 import { unlink } from 'node:fs/promises';
@@ -40,6 +42,7 @@ export async function settingsRoutes(app: FastifyInstance) {
 
   app.put<{ Body: { token?: string } }>('/api/settings/claude-token', async (req, reply) => {
     const token = (req.body?.token ?? '').trim();
+    if (looksLikeAuthCode(token)) return reply.code(400).send({ error: 'isso é o código da página de autorização, não um token: clique em Conectar e cole no campo do código que aparece em cima' });
     if (!looksLikeClaudeToken(token)) return reply.code(400).send({ error: 'isso não parece um token do `claude setup-token` (começa com sk-ant-)' });
     await setSetting(app.pool, KEYS.claudeToken, token, req.user!.id);
     return { ok: true, token_hint: maskToken(token) };
@@ -95,6 +98,8 @@ export async function settingsRoutes(app: FastifyInstance) {
   app.get('/api/settings/claude-login', async () => flow ? flow.snapshot() : { state: 'idle', url: null, error: null, started_at: null, output_tail: '' });
   app.post<{ Body: { code?: string } }>('/api/settings/claude-login/code', async (req, reply) => {
     if (!flow) return reply.code(400).send({ error: 'login não iniciado' });
+    // 29/11/2026: o Chrome preencheu o campo com o e-mail e o login gastou a tentativa com "Invalid code".
+    if (!looksLikeAuthCode(req.body?.code ?? '')) return reply.code(400).send({ error: 'isso não é o código da página de autorização (formato algo#algo, botão "Copiar código")' });
     if (!flow.submitCode(req.body?.code ?? '')) return reply.code(400).send({ error: `não dá para enviar o código agora (estado ${flow.state})` });
     for (let i = 0; i < 120 && flow.state === 'exchanging'; i++) await new Promise(r => setTimeout(r, 250));
     return flow.snapshot();
@@ -116,6 +121,17 @@ export async function settingsRoutes(app: FastifyInstance) {
       await setSetting(app.pool, KEYS.taskBudgetTokens, String(n), req.user!.id);
     }
     return { ok: true };
+  });
+
+  // Conector MCP público (/mcp, ver routes/mcp.ts): token Bearer pra adicionar o Orion em claude.ai > Conectores.
+  app.get('/api/settings/mcp-connector', async (req) => {
+    const token = await getOrCreateMcpToken(app.pool, req.user!.id);
+    return { url: `${req.protocol}://${req.hostname}/mcp`, token };
+  });
+  app.post('/api/settings/mcp-connector/regenerate', async (req) => {
+    const token = randomBytes(24).toString('hex');
+    await setSetting(app.pool, KEYS.mcpToken, token, req.user!.id);
+    return { url: `${req.protocol}://${req.hostname}/mcp`, token };
   });
 
   // URL do banco de produção de cada projeto (segredo): usada só pelo backup antes de SQL destrutivo e pelo backup noturno.

@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { SessionGroupInfo, SessionSummary } from './types';
 import type { ModelAttribution, UsageBar } from './mapper';
 import { relativeTime, filterSessions, groupSessions, validateGroupName, type GroupBy } from './mapper';
-import { Chevron, Plus, Search, Bolt, X, Archive, Pencil, Folder, Filter, Restore, Trash } from './icons';
+import { Chevron, Plus, Search, Bolt, X, Archive, Pencil, Folder, Filter, Restore, Trash, EyeOff, Pin } from './icons';
+import { claudeApi } from './api';
 
 /**
  * Sentinela usado pelo `<select>` "Mover para pasta" de cada sessão pra representar "solta, sem
@@ -17,22 +18,23 @@ export function Avatar({ id, name }: { id: number; name: string }) {
   const [falhou, setFalhou] = useState(false);
   return (
     <span className="cc-item-avatar" title={`Criada por ${name}`}>
-      {falhou ? (name.trim()[0] ?? '?').toUpperCase() : <img src={`/api/profile/avatar/${id}`} alt="" loading="lazy" onError={() => setFalhou(true)} />}
+      {falhou ? (name.trim()[0] ?? '?').toUpperCase() : <img src={`/api/profile/avatar/${id}`} alt="" onError={() => setFalhou(true)} />}
     </span>
   );
 }
 
-function SessionRow({ s, active, onSelect, onRename, onArchive, onDelete, folders, onMoveToGroup }: {
+function SessionRow({ s, active, onSelect, onRename, onArchive, onDelete, folders, onMoveToGroup, onPin }: {
   s: SessionSummary; active: boolean; onSelect: () => void;
   onRename: (id: string, title: string) => void; onArchive: (id: string, archived: boolean) => void;
   onDelete?: (id: string) => void;
   folders: SessionGroupInfo[]; onMoveToGroup?: (sessionId: string, groupId: string | null) => void;
+  onPin?: (id: string, pinned: boolean) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(s.title);
   function commit() { const t = draft.trim(); setEditing(false); if (t && t !== s.title) onRename(s.id, t); }
   return (
-    <div className={`cc-item ${active ? 'is-active' : ''}`}>
+    <div className={`cc-item ${active ? 'is-active' : ''}`} onClick={editing ? undefined : onSelect}>
       {/* Bolinha só em sessão aberta numa aba, rodando ou esperando você: igual ao plugin (`GF0` no
           webview 2.1.283: fechada e parada = sem indicador). */}
       {/* Ordem: bolinha > avatar > selo do projeto > nome. Sem bolinha fica um espaço do mesmo
@@ -40,14 +42,38 @@ function SessionRow({ s, active, onSelect, onRename, onArchive, onDelete, folder
       {(s.open || s.status === 'running' || s.status === 'waiting') ? <span className={`cc-dot is-${s.status}`} /> : <span className="cc-dot is-none" aria-hidden="true" />}
       {s.userId !== undefined && <Avatar id={s.userId} name={s.userName ?? ''} />}
       <span className="cc-item-project" title={`Projeto: ${s.projectName ?? 'Neutro'}`}>{s.projectName ?? 'Neutro'}</span>
+      {s.pinned && <span className="cc-item-pinned" title="Sessão fixada no topo"><Pin size={11} /></span>}
+      {s.private && <span className="cc-item-private" title="Sessão privada: só quem criou e o admin veem"><EyeOff size={11} /></span>}
       {editing ? (
         <input className="cc-item-edit" autoFocus value={draft} onChange={e => setDraft(e.target.value)}
-          onBlur={commit} onKeyDown={e => { if (e.key === 'Enter') commit(); if (e.key === 'Escape') setEditing(false); }} />
+          onClick={e => e.stopPropagation()} onBlur={commit} onKeyDown={e => { if (e.key === 'Enter') commit(); if (e.key === 'Escape') setEditing(false); }} />
       ) : (
-        <button className="cc-item-name" onClick={onSelect} title={s.title}>{s.title}</button>
+        <button
+          className="cc-item-name"
+          title={s.title}
+          onMouseEnter={e => {
+            const btn = e.currentTarget;
+            const txt = btn.querySelector<HTMLElement>('.cc-item-name-text');
+            if (!txt) return;
+            const overflow = txt.scrollWidth - btn.clientWidth;
+            if (overflow > 0) {
+              btn.style.textOverflow = 'clip';
+              txt.style.transitionDuration = `${Math.max(0.4, overflow / 40)}s`;
+              txt.style.transform = `translateX(-${overflow}px)`;
+            }
+          }}
+          onMouseLeave={e => {
+            const btn = e.currentTarget;
+            const txt = btn.querySelector<HTMLElement>('.cc-item-name-text');
+            btn.style.textOverflow = '';
+            if (txt) txt.style.transform = '';
+          }}
+        >
+          <span className="cc-item-name-text">{s.title}</span>
+        </button>
       )}
       <span className="cc-item-time">{relativeTime(s.updatedAt)}</span>
-      <span className="cc-item-actions">
+      <span className="cc-item-actions" onClick={e => e.stopPropagation()}>
         {/*
           "Mover para pasta" — alternativa a arrastar-e-soltar (ver PARIDADE.md item 12 da seção 13,
           decisão de escopo: a extensão real move sessão pra pasta por drag-and-drop OU por um menu de
@@ -65,6 +91,9 @@ function SessionRow({ s, active, onSelect, onRename, onArchive, onDelete, folder
             {folders.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
           </select>
         )}
+        {!s.archived && onPin && (
+          <button className={`cc-item-act ${s.pinned ? 'is-on' : ''}`} title={s.pinned ? 'Desfixar' : 'Fixar no topo'} onClick={() => onPin(s.id, !s.pinned)}><Pin size={12} /></button>
+        )}
         {!s.archived && <button className="cc-item-act" title="Renomear" onClick={() => { setDraft(s.title); setEditing(true); }}><Pencil size={12} /></button>}
         {s.archived ? (
           <>
@@ -79,10 +108,10 @@ function SessionRow({ s, active, onSelect, onRename, onArchive, onDelete, folder
   );
 }
 
-function SessionGroupSection({ groupKey, label, sessions, collapsible, collapsed, onToggle, activeId, onSelect, onRename, onArchive, folders, onMoveToGroup, isFolder, onRenameGroup, onDeleteGroup, drag }: {
+function SessionGroupSection({ groupKey, label, sessions, collapsible, collapsed, onToggle, activeId, onSelect, onRename, onArchive, folders, onMoveToGroup, onPin, isFolder, onRenameGroup, onDeleteGroup, drag }: {
   groupKey: string; label: string; sessions: SessionSummary[]; collapsible: boolean; collapsed: boolean; onToggle: () => void;
   activeId: string | null; onSelect: (id: string) => void; onRename: (id: string, title: string) => void; onArchive: (id: string, archived: boolean) => void;
-  folders: SessionGroupInfo[]; onMoveToGroup?: (sessionId: string, groupId: string | null) => void;
+  folders: SessionGroupInfo[]; onMoveToGroup?: (sessionId: string, groupId: string | null) => void; onPin?: (id: string, pinned: boolean) => void;
   /** `isFolder`: esta seção é uma pasta nomeada de verdade (não "Sem pasta"/os baldes automáticos de projeto/recência) — só então mostra os ícones de renomear/excluir. */
   drag?: { isOpen: (id: string) => boolean; dragId: string | null; setDragId: (id: string | null) => void; onDrop: (toId: string) => void };
   isFolder?: boolean; onRenameGroup?: (name: string) => void; onDeleteGroup?: () => void;
@@ -120,7 +149,7 @@ function SessionGroupSection({ groupKey, label, sessions, collapsible, collapsed
         <div className="cc-list">
           {sessions.map(s => {
             const row = <SessionRow key={s.id} s={s} active={s.id === activeId} onSelect={() => onSelect(s.id)} onRename={onRename} onArchive={onArchive}
-              folders={folders} onMoveToGroup={onMoveToGroup} />;
+              folders={folders} onMoveToGroup={onMoveToGroup} onPin={onPin} />;
             // Modo "ordem das abas": as abertas podem ser arrastadas na lista para mudar a ordem das abas.
             if (!drag || !drag.isOpen(s.id)) return row;
             return (
@@ -139,7 +168,7 @@ function SessionGroupSection({ groupKey, label, sessions, collapsible, collapsed
   );
 }
 
-export default function Sidebar({ tabOrder, onMoveTab, sessions, meId, isAdmin, usage, modelAttribution, activeId, loading, folders, onSelect, onNew, onRename, onArchive, onDelete, onCreateGroup, onRenameGroup, onDeleteGroup, onMoveToGroup }:
+export default function Sidebar({ tabOrder, onMoveTab, sessions, meId, isAdmin, usage, modelAttribution, activeId, loading, folders, onSelect, onNew, onRename, onArchive, onDelete, onPin, onCreateGroup, onRenameGroup, onDeleteGroup, onMoveToGroup }:
   {
     tabOrder: string[]; onMoveTab: (fromId: string, toId: string) => void;
     sessions: SessionSummary[]; meId?: number; isAdmin?: boolean; usage: UsageBar[];
@@ -149,13 +178,33 @@ export default function Sidebar({ tabOrder, onMoveTab, sessions, meId, isAdmin, 
     /** Pastas nomeadas manuais (ver PARIDADE.md item 12 da seção 13) — `[]` quando nenhuma foi criada ainda; o modo "Por pasta" e o seletor "Mover para pasta" por sessão só aparecem de fato úteis quando há pelo menos uma. */
     folders: SessionGroupInfo[];
     onSelect: (id: string) => void; onNew: () => void; onRename: (id: string, title: string) => void; onArchive: (id: string, archived: boolean) => void;
-    onDelete: (id: string) => void;
+    onDelete: (id: string) => void; onPin?: (id: string, pinned: boolean) => void;
     onCreateGroup: (name: string) => void; onRenameGroup: (id: string, name: string) => void; onDeleteGroup: (id: string) => void;
     onMoveToGroup: (sessionId: string, groupId: string | null) => void;
   }) {
   // Gaveta do celular (≤800px, ver claude.css): fecha sozinha ao escolher ou criar sessão. No desktop o botão fica oculto.
   const [drawer, setDrawer] = useState(false);
   const pick = (id: string) => { setDrawer(false); onSelect(id); };
+  // Celular: deslizar da borda esquerda abre a gaveta; deslizar para a esquerda fecha.
+  useEffect(() => {
+    let x0 = 0, y0 = 0, ativo = false;
+    const ini = (e: TouchEvent) => {
+      if (window.innerWidth > 800 || document.body.dataset.page !== '/claude') return;
+      const t = e.touches[0]; x0 = t.clientX; y0 = t.clientY;
+      ativo = drawer || x0 < 28;
+    };
+    const fim = (e: TouchEvent) => {
+      if (!ativo) return;
+      ativo = false;
+      const t = e.changedTouches[0], dx = t.clientX - x0, dy = Math.abs(t.clientY - y0);
+      if (dy > Math.abs(dx)) return;
+      if (!drawer && dx > 60) setDrawer(true);
+      else if (drawer && dx < -60) setDrawer(false);
+    };
+    document.addEventListener('touchstart', ini, { passive: true });
+    document.addEventListener('touchend', fim, { passive: true });
+    return () => { document.removeEventListener('touchstart', ini); document.removeEventListener('touchend', fim); };
+  }, [drawer]);
   const [open, setOpen] = useState(true);
   const [acctOpen, setAcctOpen] = useState(true);
   const [q, setQ] = useState('');
@@ -171,6 +220,19 @@ export default function Sidebar({ tabOrder, onMoveTab, sessions, meId, isAdmin, 
   useEffect(() => { localStorage.setItem('orion.openOrder', openOrder); }, [openOrder]);
   const [dragId, setDragId] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (searchOpen) searchInputRef.current?.focus(); }, [searchOpen]);
+  // Busca também dentro do conteúdo das mensagens (não só título/projeto), com debounce pra não
+  // bater no servidor a cada tecla. contentMatches guarda os ids que bateram pelo termo atual.
+  const [contentMatches, setContentMatches] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    const term = q.trim();
+    if (!term) { setContentMatches(new Set()); return; }
+    const t = setTimeout(() => {
+      claudeApi.searchSessions(term).then(r => setContentMatches(new Set(r.sessionIds))).catch(() => setContentMatches(new Set()));
+    }, 300);
+    return () => clearTimeout(t);
+  }, [q]);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   function toggleGroup(key: string) {
     setCollapsedGroups(s => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n; });
@@ -191,21 +253,33 @@ export default function Sidebar({ tabOrder, onMoveTab, sessions, meId, isAdmin, 
     setCreatingFolder(false);
   }
 
-  const isActive = (s: SessionSummary) => s.status === 'running' || s.status === 'waiting';
-  const activeCount = sessions.filter(isActive).length;
-  const filter = { term: q, project: projectFilter || undefined, activeOnly, userId: soMinhas ? meId : undefined };
-  const localList = filterSessions(sessions.filter(s => !s.archived), filter);
-  const archivedList = filterSessions(sessions.filter(s => s.archived), filter);
   // Dentro de cada grupo: as abertas em aba primeiro, depois as fechadas (por última atividade).
   // As abertas seguem a ordem escolhida no botão: última atividade ou a mesma ordem das abas.
   const tabIndex = new Map(tabOrder.map((id, i) => [id, i] as const));
+  // Botão ⚡ (pedido do Danilo, 02/10/2026): filtra toda sessão com bolinha (aberta para este usuário, rodando ou esperando).
+  const temBolinha = (s: SessionSummary) => s.open || tabIndex.has(s.id) || s.status === 'running' || s.status === 'waiting';
+  const openCount = sessions.filter(temBolinha).length;
+  // Termo bate por título/projeto (filterSessions) OU por conteúdo das mensagens (contentMatches,
+  // buscado no servidor); os outros filtros (projeto, minhas) continuam exigidos junto.
+  const filter = { project: projectFilter || undefined, userId: soMinhas ? meId : undefined };
+  const passaTermo = (s: SessionSummary) => {
+    const term = q.trim().toLowerCase();
+    if (!term) return true;
+    const tituloHit = s.title.toLowerCase().includes(term) || (s.project ?? '').toLowerCase().includes(term) || (s.projectName ?? '').toLowerCase().includes(term);
+    return tituloHit || contentMatches.has(s.id);
+  };
+  const soAbertas = (list: SessionSummary[]) => activeOnly ? list.filter(temBolinha) : list;
+  const localList = soAbertas(filterSessions(sessions.filter(s => !s.archived), filter).filter(passaTermo));
+  const archivedList = soAbertas(filterSessions(sessions.filter(s => s.archived), filter).filter(passaTermo));
   const openFirst = (list: SessionSummary[]) => {
     const abertas = list.filter(s => tabIndex.has(s.id));
     const fechadas = list.filter(s => !tabIndex.has(s.id));
     if (openOrder === 'tabs') abertas.sort((a, b) => tabIndex.get(a.id)! - tabIndex.get(b.id)!);
     return [...abertas, ...fechadas];
   };
-  const groups = groupSessions(localList, groupBy, Date.now(), folders).map(g => ({ ...g, sessions: openFirst(g.sessions) }));
+  // Fixadas sempre no topo, dentro de cada grupo (acima de abertas/fechadas).
+  const pinnedFirst = (list: SessionSummary[]) => [...list.filter(s => s.pinned), ...list.filter(s => !s.pinned)];
+  const groups = groupSessions(localList, groupBy, Date.now(), folders).map(g => ({ ...g, sessions: pinnedFirst(openFirst(g.sessions)) }));
 
   // Projetos presentes entre as sessões, para o filtro (slug → rótulo). Só aparece quando há mais de um.
   const projectOptions: [string, string][] = [];
@@ -276,31 +350,23 @@ export default function Sidebar({ tabOrder, onMoveTab, sessions, meId, isAdmin, 
             <button className="cc-new" onClick={() => { setDrawer(false); onNew(); }}><Plus size={13} /> Nova sessão</button>
             {/* Linha única de filtros (01/10/2026): busca, projeto, filtros em pílula (Minhas, Ativas) e,
                 à direita, o menu ⇅ com o modo de ver (ordenar e agrupar). Sem pastas manuais: o projeto já é o grupo. */}
-            {searchOpen ? (
-              <div className="cc-search">
-                <Search size={12} className="cc-search-icon" />
-                <input autoFocus value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar sessão…"
-                  onKeyDown={e => { if (e.key === 'Escape') { setQ(''); setSearchOpen(false); } }}
-                  onBlur={() => { if (!q) setSearchOpen(false); }} />
-                <button className="cc-search-clear" onClick={() => { setQ(''); setSearchOpen(false); }} title="Fechar busca"><X size={11} /></button>
-              </div>
-            ) : (
-              <div className="cc-fbar">
-                <button className={`cc-fbtn ${q ? 'is-on' : ''}`} onClick={() => setSearchOpen(true)} title="Buscar sessão"><Search size={13} /></button>
+            <div className={`cc-fbar-wrap ${searchOpen ? 'is-searching' : ''}`}>
+              <div className="cc-fbar" aria-hidden={searchOpen}>
+                <button className={`cc-fbtn ${q ? 'is-on' : ''}`} onClick={() => setSearchOpen(true)} title="Buscar sessão" tabIndex={searchOpen ? -1 : 0}><Search size={13} /></button>
                 {projectOptions.length > 1 && (
                   <label className={`cc-fproj ${projectFilter ? 'is-on' : ''}`} title="Filtrar por projeto">
                     <span>{projectFilter ? (projectOptions.find(([slug]) => slug === projectFilter)?.[1] ?? projectFilter) : 'Todos'}</span>
                     <Chevron size={9} className="cc-chev-down" />
-                    <select value={projectFilter} onChange={e => setProjectFilter(e.target.value)} aria-label="Filtrar por projeto">
+                    <select value={projectFilter} onChange={e => setProjectFilter(e.target.value)} aria-label="Filtrar por projeto" tabIndex={searchOpen ? -1 : 0}>
                       <option value="">Todos os projetos</option>
                       {projectOptions.map(([slug, label]) => <option key={slug} value={slug}>{label}</option>)}
                     </select>
                   </label>
                 )}
-                <button className={`cc-fchip ${soMinhas ? 'is-on' : ''}`} onClick={() => setSoMinhas(m => !m)} title="Só as sessões que eu criei" disabled={meId === undefined}>Minhas</button>
-                <button className={`cc-fchip ${activeOnly ? 'is-on' : ''}`} onClick={() => setActiveOnly(a => !a)} title="Só as que estão rodando ou esperando você"><Bolt size={10} /> {activeCount}</button>
+                <button className={`cc-fchip ${soMinhas ? 'is-on' : ''}`} onClick={() => setSoMinhas(m => !m)} title="Só as sessões que eu criei" disabled={meId === undefined} tabIndex={searchOpen ? -1 : 0}>Minhas</button>
+                <button className={`cc-fchip ${activeOnly ? 'is-on' : ''}`} onClick={() => setActiveOnly(a => !a)} title="Só as sessões abertas (com bolinha)" tabIndex={searchOpen ? -1 : 0}><Bolt size={10} /> {openCount}</button>
                 <span className="cc-fview">
-                  <button className={`cc-fbtn ${viewOpen ? 'is-on' : ''}`} onClick={() => setViewOpen(o => !o)} title="Ordenar as abertas">⇅</button>
+                  <button className={`cc-fbtn ${viewOpen ? 'is-on' : ''}`} onClick={() => setViewOpen(o => !o)} title="Ordenar as abertas" tabIndex={searchOpen ? -1 : 0}>⇅</button>
                   {viewOpen && (
                     <>
                       <div className="cc-menu-backdrop" onClick={() => setViewOpen(false)} />
@@ -313,7 +379,14 @@ export default function Sidebar({ tabOrder, onMoveTab, sessions, meId, isAdmin, 
                   )}
                 </span>
               </div>
-            )}
+              <div className="cc-search" aria-hidden={!searchOpen}>
+                <Search size={12} className="cc-search-icon" />
+                <input ref={searchInputRef} tabIndex={searchOpen ? 0 : -1} value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar sessão…"
+                  onKeyDown={e => { if (e.key === 'Escape') { setQ(''); setSearchOpen(false); } }}
+                  onBlur={() => { if (!q) setSearchOpen(false); }} />
+                <button className="cc-search-clear" tabIndex={searchOpen ? 0 : -1} onClick={() => { setQ(''); setSearchOpen(false); }} title="Fechar busca"><X size={11} /></button>
+              </div>
+            </div>
             {loading ? (
               // Estado de carregamento inicial (localSessionsLoaded=false na extensão real) — antes
               // pulava direto pra "Nenhuma sessão" enquanto o primeiro fetch ainda estava em voo.
@@ -324,7 +397,7 @@ export default function Sidebar({ tabOrder, onMoveTab, sessions, meId, isAdmin, 
                   <SessionGroupSection key={g.key} groupKey={g.key} label={g.label} sessions={g.sessions}
                     collapsible={groupBy !== 'none'} collapsed={collapsedGroups.has(g.key)} onToggle={() => toggleGroup(g.key)}
                     activeId={activeId} onSelect={pick} onRename={onRename} onArchive={onArchive}
-                    folders={folders} onMoveToGroup={onMoveToGroup}
+                    folders={folders} onMoveToGroup={onMoveToGroup} onPin={onPin}
                     drag={openOrder === 'tabs' ? { isOpen: id => tabIndex.has(id), dragId, setDragId, onDrop: (to) => { if (dragId && tabIndex.has(to)) onMoveTab(dragId, to); setDragId(null); } } : undefined}
                     isFolder={groupBy === 'folder' && g.key !== 'ungrouped'}
                     onRenameGroup={g.key.startsWith('folder:') ? (name) => onRenameGroup(g.key.slice('folder:'.length), name) : undefined}

@@ -5,6 +5,7 @@ import { formatTokens } from '../claude/mapper';
 import { healthScore } from './dashHealth';
 import { IcoDash } from '../icons';
 import DashProjetos from './DashProjetos';
+import DashQualidade from './DashQualidade';
 import './dash.css';
 
 // Tipos espelham server/dash/types.ts, mas tudo opcional: a tela precisa renderizar com campo faltando.
@@ -33,6 +34,15 @@ type Session = { id: string; user_id?: number; title?: string; status?: string; 
 
 const RING = 360;
 const LABEL = 'c3', IP = '217.76.55.249';
+
+type HostKey = 'c3' | 'c1' | 'c2' | 'hostinger';
+// Espelha server/dash/remoteHosts.ts (c3 é o sampler local, os outros vêm da coleta remota a cada 15 min).
+const HOSTS: { key: HostKey; label: string; ip: string }[] = [
+  { key: 'c3', label: LABEL, ip: IP },
+  { key: 'c1', label: 'c1', ip: '86.48.28.10' },
+  { key: 'c2', label: 'c2', ip: '212.47.70.170' },
+  { key: 'hostinger', label: 'hostinger', ip: '72.61.135.82' },
+];
 
 function num(v: unknown): number | null { return typeof v === 'number' && Number.isFinite(v) ? v : (typeof v === 'string' && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null); }
 
@@ -80,6 +90,27 @@ function Wide({ title, right, rows, k, minMax, max, fmt }: { title: string; righ
   );
 }
 
+function useSecaoMin(key: string) {
+  const [min, setMin] = useState(() => { try { return localStorage.getItem(`dash-min-${key}`) === '1'; } catch { return false; } });
+  useEffect(() => { try { localStorage.setItem(`dash-min-${key}`, min ? '1' : '0'); } catch { /* sem storage */ } }, [min, key]);
+  return [min, setMin] as const;
+}
+
+function Secao({ k, titulo, meta, children }: { k: string; titulo: ReactNode; meta?: ReactNode; children: ReactNode }) {
+  const [min, setMin] = useSecaoMin(k);
+  return (
+    <section>
+      <h2>
+        <button className="pj-min" onClick={() => setMin(m => !m)} title={min ? 'expandir' : 'minimizar'}>
+          <span className={`pj-min-seta${min ? ' fechado' : ''}`}>▾</span> {titulo}
+        </button>
+        {meta && <span className="muted">{meta}</span>}
+      </h2>
+      {!min && children}
+    </section>
+  );
+}
+
 function sessionTag(status?: string): string {
   const s = (status ?? '').toLowerCase();
   if (s === 'running' || s === 'streaming') return 'solid';
@@ -98,10 +129,16 @@ export default function Dash() {
   const [live, setLive] = useState(false);
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
   const [clock, setClock] = useState(Date.now());
+  const [host, setHost] = useState<HostKey>('c3');
+  const [pronto, setPronto] = useState(false);
   const liveRef = useRef(false);
+  const hostRef = useRef<HostKey>('c3');
+  const primeiraCargaRef = useRef<Promise<unknown>>(Promise.resolve());
+  useEffect(() => { hostRef.current = host; }, [host]);
 
   function pushSample(s: Sample | null | undefined) {
-    if (!s) return;
+    // O stream SSE só existe para c3; se a pessoa estiver vendo outro host, ignora (não mistura amostras).
+    if (!s || hostRef.current !== 'c3') return;
     setNow(s);
     setUpdatedAt(Date.now());
     const t = typeof s.t === 'number' ? s.t : Date.now();
@@ -118,25 +155,50 @@ export default function Dash() {
   }
 
   async function loadNow() {
+    const reqHost = hostRef.current;
     try {
-      const r = await api<Now>('/api/dash/now');
+      const r = await api<Now>(`/api/dash/now?host=${reqHost}`);
+      if (hostRef.current !== reqHost) return; // host trocou antes da resposta chegar: descarta (não mistura dados)
       if (Array.isArray(r.series)) setSeries(r.series.slice(-RING));
       if (r.sample) { setNow(r.sample); setUpdatedAt(Date.now()); }
       setErro('');
-    } catch (e) { setErro((e as Error).message); }
+    } catch (e) { if (hostRef.current === reqHost) setErro((e as Error).message); }
   }
-  async function loadHist() { try { setHist(await api<History>('/api/dash/history?hours=24')); } catch { /* fica sem histórico */ } }
+  async function loadHist() {
+    const reqHost = hostRef.current;
+    try {
+      const r = await api<History>(`/api/dash/history?hours=24&host=${reqHost}`);
+      if (hostRef.current !== reqHost) return; // idem: resposta tardia de host antigo, descarta
+      setHist(r);
+    } catch { /* fica sem histórico */ }
+  }
   async function loadSessions() { try { const r = await api<{ sessions: Session[] }>('/api/claude/sessions'); setSessions(Array.isArray(r.sessions) ? r.sessions : []); } catch { setSessions(s => s ?? []); } }
   async function loadActivity() { try { const r = await api<{ users: UserActivity[] }>('/api/dash/user-activity'); setActivity(Array.isArray(r.users) ? r.users : []); } catch { setActivity(a => a ?? []); } }
 
+  // Troca de host: zera série/histórico (não mistura sparkline de hosts diferentes) e busca de novo.
+  // Também cobre a carga inicial (host começa em 'c3').
   useEffect(() => {
-    void loadNow(); void loadHist(); void loadSessions(); void loadActivity();
-    api<{ user: { id: number; name: string; email: string } }>('/api/me').then(r => setMe(r.user)).catch(() => {});
+    setSeries([]); setHist(null); setNow(null);
+    primeiraCargaRef.current = Promise.allSettled([loadNow(), loadHist()]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [host]);
+
+  useEffect(() => {
+    // Carrega tudo da primeira leva junto e só então mostra o painel (fade-in único, em vez de cada
+    // seção pipocar na tela conforme a própria requisição termina — pedido do Danilo 15/10/2026).
+    // loadNow/loadHist ficam de fora daqui: o efeito de troca de host (abaixo) já os dispara no mount.
+    Promise.allSettled([
+      loadSessions(), loadActivity(),
+      api<{ user: { id: number; name: string; email: string } }>('/api/me').then(r => setMe(r.user)),
+      primeiraCargaRef.current,
+    ]).finally(() => setPronto(true));
     const hb = setInterval(() => setClock(Date.now()), 1000);
     const histTimer = setInterval(loadHist, 5 * 60_000);
     const sessTimer = setInterval(loadSessions, 30_000);
     const activityTimer = setInterval(loadActivity, 60_000);
-    const pollTimer = setInterval(() => { if (!liveRef.current) void loadNow(); }, 15_000);
+    // Hosts remotos só ganham amostra nova a cada 15 min (timer do servidor); reusar o poll de 15s é
+    // inofensivo (a maioria das respostas repete) e mais simples que criar um segundo timer só pra eles.
+    const pollTimer = setInterval(() => { if (!liveRef.current || hostRef.current !== 'c3') void loadNow(); }, 15_000);
 
     let es: EventSource | null = null;
     let retry: ReturnType<typeof setTimeout> | null = null;
@@ -170,7 +232,20 @@ export default function Dash() {
 
   const col = (k: string) => series.map(p => num(p[k]));
   const st = hist?.stats ?? {};
-  const s = now;
+  const hostMeta = HOSTS.find(h => h.key === host) ?? HOSTS[0];
+  const effectiveLive = live && host === 'c3';
+  // c1/c2/hostinger não têm sampler ao vivo: /api/dash/now devolve sample: null pra eles (server/routes/dash.ts).
+  // O que existe é a coleta remota de 15 em 15 min (scripts/vpsRemoteSampler.ts), que só aparece em
+  // /api/dash/history; por isso, pra host remoto, usamos a última linha do histórico como "amostra atual".
+  const lastRemoteRow = host !== 'c3' ? (hist?.rows?.[(hist.rows?.length ?? 0) - 1] as (Record<string, unknown> & { ts: string }) | undefined) : undefined;
+  const remoteSample: Sample | null = lastRemoteRow ? {
+    ts: lastRemoteRow.ts,
+    mem: { pct: num(lastRemoteRow.mem_used_pct) ?? undefined, swap_pct: num(lastRemoteRow.swap_pct) ?? undefined },
+    disk: { fs: { pct: num(lastRemoteRow.fs_pct) ?? undefined } },
+    docker: Array.isArray(lastRemoteRow.docker) ? lastRemoteRow.docker as Sample['docker'] : null,
+    errors: Array.isArray(lastRemoteRow.errors) ? lastRemoteRow.errors as string[] : undefined,
+  } : null;
+  const s = host === 'c3' ? now : remoteSample;
   const vcpus = s?.host?.vcpus ?? null;
   const load1 = s?.load?.l1 ?? null;
   const fs = s?.disk?.fs ?? null;
@@ -187,13 +262,17 @@ export default function Dash() {
   const kbsStat = (v: number | null) => (v === null ? '—' : fmtKBs(v));
   const health = healthScore(s as any);
   const minhasSessoes = (sessions ?? []).filter(x => me && x.user_name === me.name).slice(0, 6);
+  // Ranking da equipe: mais mensagens nos últimos 7 dias primeiro.
+  const rankingEquipe = [...(activity ?? [])].sort((a, b) => b.commands_7d - a.commands_7d);
   const inicial = (me?.name ?? '?').trim().charAt(0).toUpperCase();
 
+  if (!pronto) return <div className="dash-skeleton"><span className="dash-skeleton-spin" /> carregando painel…</div>;
+
   return (
-    <div className="dash">
+    <div className="dash dash-fadein">
       <div className="dash-head">
         <h1><IcoDash size={22} className="dash-h1-ico" /> Dash</h1>
-        <span className={`dash-live${live ? '' : ' off'}`}>{live ? 'ao vivo' : 'polling 15 s'}</span>
+        <span className={`dash-live${effectiveLive ? '' : ' off'}`}>{effectiveLive ? 'ao vivo' : 'polling 15 s'}</span>
         <span className="muted small">{updatedAt ? `atualizado ${ago(clock - updatedAt)}` : 'aguardando a primeira amostra…'}</span>
         {s?.errors && s.errors.length > 0 && <span className="muted small">sondas com falha: {s.errors.join(', ')}</span>}
       </div>
@@ -231,15 +310,39 @@ export default function Dash() {
             {health.motivos.map((m, i) => <li key={i}>{m}</li>)}
           </ul>
         </div>
+        <div className="dash-hero-ranking">
+          <div className="dash-hero-sub">ranking da equipe</div>
+          <ol className="dash-ranking">
+            {rankingEquipe.length === 0 && <li className="muted small">sem atividade ainda</li>}
+            {rankingEquipe.map((a, i) => (
+              <li key={a.id}>
+                <span className="dash-ranking-pos">{i + 1}</span>
+                <span className="dash-ranking-avatar" aria-hidden="true">
+                  <img src={`/api/profile/avatar/${a.id}`} alt="" onError={e => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} />
+                  <span>{a.name.trim().charAt(0).toUpperCase()}</span>
+                </span>
+                <span className="dash-ranking-texto">
+                  <span className="dash-ranking-nome">{a.name}</span>
+                  <span className="muted small">{a.last_login ? ago(clock - new Date(a.last_login).getTime()) : 'nunca acessou'}</span>
+                </span>
+                <span className="muted small dash-ranking-msgs">{a.commands_7d} msg<br />{formatTokens(a.tokens_7d)} tok</span>
+              </li>
+            ))}
+          </ol>
+        </div>
       </section>
 
-      <DashProjetos clock={clock} />
+      <div className="dash-hosttabs" role="tablist" aria-label="VPS">
+        {HOSTS.map(h => (
+          <button key={h.key} type="button" role="tab" aria-selected={host === h.key}
+            className={`dash-hosttab${host === h.key ? ' ativo' : ''}`} onClick={() => setHost(h.key)}>
+            {h.label}
+          </button>
+        ))}
+      </div>
 
-      <section>
-        <h2>
-          <span>Nossa VPS · {s?.host?.label ?? LABEL} · {s?.host?.ip ?? IP}</span>
-          <span className="muted">sparklines: {spanLabel} · amostra a cada 10 s</span>
-        </h2>
+      <Secao k="uso" titulo={`Nossa VPS · ${hostMeta.label} · ${hostMeta.ip}`}
+        meta={host === 'c3' ? `sparklines: ${spanLabel} · amostra a cada 10 s` : 'coleta remota a cada 15 min · sem sparkline de 10 s'}>
         <div className="dash-facts">
           <span><b>host</b> {s?.host?.hostname ?? '—'}</span>
           <span><b>kernel</b> {s?.host?.kernel ?? '—'}</span>
@@ -285,10 +388,40 @@ export default function Dash() {
             <Wide title="Disco util · 24 h" rows={hist.rows} k="disk_util" max={100} fmt={v => fmtPct(v, 0)} />
           </div>
         )}
-      </section>
+      </Secao>
 
-      <section>
-        <h2><span>Serviços</span><span className="muted">{units ? `${units.length} unidades` : 'systemd indisponível'} · {docker ? `${docker.length} containers` : 'docker indisponível'}</span></h2>
+      <DashProjetos clock={clock} />
+
+      <DashQualidade />
+
+      <Secao k="processos" titulo="Processos" meta={`${s?.procs?.count ?? '—'} processos · top 8 · CPU em % de um núcleo`}>
+        <div className="dash-two">
+          {([['por CPU', topCpu], ['por memória (RSS)', topMem]] as [string, ProcRow[]][]).map(([titulo, rows]) => (
+            <div className="dash-bloco" key={titulo}>
+              <h3><span>{titulo}</span></h3>
+              {rows.length === 0 ? <div className="vazio">{s ? 'nada acima de zero nesta amostra' : 'aguardando amostra'}</div> : (
+                <table className="dash-table">
+                  <thead><tr><th className="num">pid</th><th>comando</th><th>usuário</th><th className="num">cpu</th><th className="num">rss</th><th className="num">thr</th></tr></thead>
+                  <tbody>
+                    {rows.map((p, i) => (
+                      <tr key={p.pid ?? i}>
+                        <td className="num">{p.pid ?? '—'}</td>
+                        <td className="nome" title={p.name}>{p.name ?? '—'}</td>
+                        <td>{p.user ?? '—'}</td>
+                        <td className="num">{p.cpu === null || p.cpu === undefined ? '—' : fmtPct(p.cpu, 1)}</td>
+                        <td className="num">{fmtBytes(p.rss)}</td>
+                        <td className="num">{p.threads ?? '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          ))}
+        </div>
+      </Secao>
+
+      <Secao k="servicos" titulo="Serviços" meta={`${units ? `${units.length} unidades` : 'systemd indisponível'} · ${docker ? `${docker.length} containers` : 'docker indisponível'}`}>
         <div className="dash-two">
           <div className="dash-bloco">
             <h3><span>systemd</span><span className="muted">{units ? `${units.filter(u => unitStatus(u.active, u.sub).failed).length} failed` : ''}</span></h3>
@@ -323,38 +456,9 @@ export default function Dash() {
             )}
           </div>
         </div>
-      </section>
+      </Secao>
 
-      <section>
-        <h2><span>Processos</span><span className="muted">{s?.procs?.count ?? '—'} processos · top 8 · CPU em % de um núcleo</span></h2>
-        <div className="dash-two">
-          {([['por CPU', topCpu], ['por memória (RSS)', topMem]] as [string, ProcRow[]][]).map(([titulo, rows]) => (
-            <div className="dash-bloco" key={titulo}>
-              <h3><span>{titulo}</span></h3>
-              {rows.length === 0 ? <div className="vazio">{s ? 'nada acima de zero nesta amostra' : 'aguardando amostra'}</div> : (
-                <table className="dash-table">
-                  <thead><tr><th className="num">pid</th><th>comando</th><th>usuário</th><th className="num">cpu</th><th className="num">rss</th><th className="num">thr</th></tr></thead>
-                  <tbody>
-                    {rows.map((p, i) => (
-                      <tr key={p.pid ?? i}>
-                        <td className="num">{p.pid ?? '—'}</td>
-                        <td className="nome" title={p.name}>{p.name ?? '—'}</td>
-                        <td>{p.user ?? '—'}</td>
-                        <td className="num">{p.cpu === null || p.cpu === undefined ? '—' : fmtPct(p.cpu, 1)}</td>
-                        <td className="num">{fmtBytes(p.rss)}</td>
-                        <td className="num">{p.threads ?? '—'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <section>
-        <h2><span>Sessões do Claude</span><span className="muted">{sessions === null ? 'carregando…' : `${activeSessions.length} ativas · ${sessions.length} no total`}</span></h2>
+      <Secao k="sessoes" titulo="Sessões do Claude" meta={sessions === null ? 'carregando…' : `${activeSessions.length} ativas · ${sessions.length} no total`}>
         <div className="dash-bloco">
           {sessions === null ? <div className="vazio">carregando…</div> : recent.length === 0 ? <div className="vazio">nenhuma sessão ainda</div> : (
             <table className="dash-table">
@@ -380,7 +484,7 @@ export default function Dash() {
             </table>
           )}
         </div>
-      </section>
+      </Secao>
 
       <div className="dash-rodape">
         <span>histórico: {hist ? `${hist.rows?.length ?? 0} min nas últimas 24 h · ${hist.minutes_7d ?? 0} min em 7 dias` : 'indisponível'}</span>

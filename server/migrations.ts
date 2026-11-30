@@ -260,6 +260,119 @@ const MIGRATIONS: { id: string; sql: string }[] = [
     id: '017_claude_drafts_attachments',
     sql: `ALTER TABLE claude_drafts ADD COLUMN IF NOT EXISTS attachments JSONB NOT NULL DEFAULT '[]'::jsonb;`,
   },
+  {
+    // Sessão privada (pedido do Danilo, 09/10/2026): olhinho na sessão esconde ela de todo mundo
+    // menos de quem criou e do owner. `sessions_private_default` em users: sessões novas dessa
+    // pessoa já nascem privadas (ex.: tudo que o Gustavo faz só o Danilo vê).
+    id: '018_claude_sessions_private',
+    sql: `
+      ALTER TABLE claude_sessions ADD COLUMN IF NOT EXISTS private BOOLEAN NOT NULL DEFAULT false;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS sessions_private_default BOOLEAN NOT NULL DEFAULT false;
+    `,
+  },
+  {
+    // Chat entre pessoas do painel (pedido do Danilo, 15/10/2026): canal único "equipe" (todo mundo) e
+    // uma conversa por par de pessoas. `channel` guarda 'equipe' ou 'dm:<id menor>-<id maior>' — string
+    // em vez de colunas from/to porque o canal "equipe" não tem destinatário. `chat_reads` guarda só o
+    // último id lido por pessoa e canal, pra calcular o badge de não lida sem duplicar mensagem.
+    id: '019_chat',
+    sql: `
+      CREATE TABLE IF NOT EXISTS chat_messages (
+        id BIGSERIAL PRIMARY KEY,
+        channel TEXT NOT NULL,
+        from_user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        text TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS chat_messages_channel_idx ON chat_messages (channel, id);
+      CREATE TABLE IF NOT EXISTS chat_reads (
+        user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        channel TEXT NOT NULL,
+        last_read_id BIGINT NOT NULL DEFAULT 0,
+        PRIMARY KEY (user_id, channel)
+      );
+    `,
+  },
+  {
+    // Orion como participante do chat (decisão do conclave de 22/10/2026): sem usuário real na
+    // tabela users (evita linha fake e FK fingida), from_user_id vira nullable e from_agent marca
+    // a mensagem como resposta do Orion. GET/POST de chat.ts passam a LEFT JOIN em vez de JOIN.
+    id: '020_chat_orion',
+    sql: `
+      ALTER TABLE chat_messages ALTER COLUMN from_user_id DROP NOT NULL;
+      ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS from_agent BOOLEAN NOT NULL DEFAULT false;
+    `,
+  },
+  {
+    // Módulo Design (pedido do Guilherme, 22/10/2026): tema em texto vira HTML gerado pela IA,
+    // em segundo plano, com histórico de ajustes. docs/superpowers/specs/2026-10-22-design-module-design.md.
+    id: '021_designs',
+    sql: `
+      CREATE TABLE IF NOT EXISTS designs (
+        id SERIAL PRIMARY KEY,
+        user_id INT NOT NULL REFERENCES users(id),
+        titulo TEXT NOT NULL,
+        tema TEXT NOT NULL,
+        html TEXT,
+        status TEXT NOT NULL DEFAULT 'gerando' CHECK (status IN ('gerando', 'pronto', 'erro')),
+        erro TEXT,
+        historico JSONB NOT NULL DEFAULT '[]',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+    `,
+  },
+  {
+    // Projetos de referência (pedido do Guilherme, 23/10/2026): fonte de design system dos
+    // clientes, usada como referência multimodal ao gerar. docs/superpowers/specs/2026-10-23-design-projetos-design.md.
+    id: '022_design_projects',
+    sql: `
+      CREATE TABLE IF NOT EXISTS design_projects (
+        id SERIAL PRIMARY KEY,
+        user_id INT NOT NULL REFERENCES users(id),
+        nome TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE TABLE IF NOT EXISTS design_project_files (
+        id SERIAL PRIMARY KEY,
+        project_id INT NOT NULL REFERENCES design_projects(id) ON DELETE CASCADE,
+        nome TEXT NOT NULL,
+        caminho_disco TEXT NOT NULL,
+        mime TEXT NOT NULL,
+        size BIGINT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      ALTER TABLE designs ADD COLUMN IF NOT EXISTS project_id INT REFERENCES design_projects(id) ON DELETE SET NULL;
+    `,
+  },
+  {
+    // "Enquanto você estava fora" (claude/fora.ts, 27/11/2026): última vez que CADA pessoa viu CADA sessão,
+    // pra saber o que aconteceu depois. `resumo` guarda o cache do resumo do Haiku ({ate_seq, texto, gerado_em})
+    // aqui e não em claude_sessions porque ele depende do visto_em de cada pessoa.
+    id: '023_claude_session_vistas',
+    sql: `
+      CREATE TABLE IF NOT EXISTS claude_session_vistas (
+        session_id TEXT NOT NULL REFERENCES claude_sessions(id) ON DELETE CASCADE,
+        user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        visto_em TIMESTAMPTZ NOT NULL DEFAULT now(),
+        resumo JSONB,
+        PRIMARY KEY (session_id, user_id)
+      );
+    `,
+  },
+  {
+    // Arquivo de eventos (tools/leveza.ts arquivarEventosAntigos): sessões paradas há 30+ dias saem de claude_events.
+    id: '016_claude_events_arquivo',
+    sql: `CREATE TABLE IF NOT EXISTS claude_events_arquivo (LIKE claude_events INCLUDING ALL);`,
+  },
+  {
+    // Cofre (navegador compartilhado) virou opt-in por projeto: liga quem usou nos últimos 30 dias, pra ninguém perder nada.
+    id: '017_projects_cofre_optin',
+    sql: `UPDATE projects p SET meta = meta || '{"cofre": true}'::jsonb
+           WHERE NOT (meta ? 'cofre')
+             AND EXISTS (SELECT 1 FROM claude_sessions s JOIN claude_events e ON e.session_id = s.id
+                          WHERE s.project_id = p.id AND e.type = 'assistant' AND e.ts > now() - interval '30 days' AND e.payload::text LIKE '%mcp__cofre__%');`,
+  },
 ];
 
 export async function migrate(pool: Pool): Promise<void> {

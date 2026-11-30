@@ -48,10 +48,14 @@ export type LiveState = {
   agentTasks: Record<string, AgentTask>;
   /** Último `fast_mode_state` visto nas mensagens do SDK desta sessão (ver `fastModeFrom` acima) — 'off' até o SDK mandar algo. */
   fastMode: FastModeState;
+  /** Próximo prompt previsto pelo SDK depois do último turno; some quando a pessoa manda outra mensagem. */
+  suggestion: string | null;
+  /** Mensagens antigas que não vieram na carga (ver TURNOS_INICIAIS em api.ts). */
+  hiddenTurns: number;
 };
 export type Row = { seq: number; ts?: string; type: string; payload: any };
 
-export const emptyLive = (): LiveState => ({ status: 'idle', messages: [], partialText: '', partialThinking: '', pending: [], resolvedPerms: [], error: null, lastPrompt: null, commands: [], interrupted: null, agentTasks: {}, fastMode: 'off' });
+export const emptyLive = (): LiveState => ({ status: 'idle', messages: [], partialText: '', partialThinking: '', pending: [], resolvedPerms: [], error: null, lastPrompt: null, commands: [], interrupted: null, agentTasks: {}, fastMode: 'off', suggestion: null, hiddenTurns: 0 });
 
 const ATTACH_NOTE = '\n\n[arquivo anexado:';
 
@@ -87,14 +91,48 @@ function pushMessage(s: LiveState, m: SdkMessage, when: number = Date.now()): Li
   if (m.type === 'user') {
     const t = userText(m);
     if (t !== undefined) {
-      if (s.lastPrompt !== null && (t === s.lastPrompt || (t.startsWith(s.lastPrompt) && t.slice(s.lastPrompt.length).startsWith(ATTACH_NOTE)))) return { ...s, agentTasks };
+      // Eco real de uma mensagem já mostrada como provisória (addPendingUser): toma o lugar da provisória
+      // de mesmo texto (ou, sem ela, da mais antiga), na mesma posição, em vez de aparecer duas vezes.
+      // Vem antes do dedup: o mesmo texto mandado duas vezes seguidas deixava a 2ª provisória pra sempre.
+      const mesma = s.messages.findIndex(x => isPendingUser(x) && x.type === 'user' && userText(x) === t);
+      if (mesma < 0 && s.lastPrompt !== null && (t === s.lastPrompt || (t.startsWith(s.lastPrompt) && t.slice(s.lastPrompt.length).startsWith(ATTACH_NOTE)))) return { ...s, agentTasks };
+      const pi = mesma >= 0 ? mesma : s.messages.findIndex(isPendingUser);
+      const messages = pi >= 0 ? s.messages.map((x, i) => i === pi ? stamp(m, when) : x) : [...s.messages, stamp(m, when)];
       // Nova mensagem do usuário: a interrupção do turno anterior (se houve) não vale mais pro que
       // vem a seguir — mesma janela de vida do erro genuíno (limpo quando volta a rodar, ver 'status').
-      return { ...s, messages: [...s.messages, stamp(m, when)], lastPrompt: t, partialText: '', partialThinking: '', interrupted: null, agentTasks, fastMode };
+      return { ...s, messages, lastPrompt: t, partialText: '', partialThinking: '', interrupted: null, agentTasks, fastMode, suggestion: null };
     }
   }
   const clear = m.type === 'assistant' || m.type === 'result';
   return { ...s, messages: [...s.messages, stamp(m, when)], partialText: clear ? '' : s.partialText, partialThinking: clear ? '' : s.partialThinking, agentTasks, fastMode };
+}
+
+const isPendingUser = (m: SdkMessage) => !!(m as { _pending?: boolean })._pending;
+
+/**
+ * Mostra a mensagem enviada na hora, antes do eco do servidor (que pode demorar: com o turno anterior
+ * terminando, ela espera na fila sem eco). Some quando o eco real chega (pushMessage) ou com `dropPendingUser`.
+ */
+export function addPendingUser(s: LiveState, text: string, attachments?: unknown[]): LiveState {
+  const m = { type: 'user', message: { role: 'user', content: text, ...(attachments?.length ? { attachments } : {}) }, _pending: true, _when: Date.now() } as unknown as SdkMessage;
+  return { ...s, messages: [...s.messages, m] };
+}
+export function dropPendingUser(s: LiveState): LiveState {
+  let i = s.messages.length - 1;
+  while (i >= 0 && !isPendingUser(s.messages[i])) i--;
+  return i < 0 ? s : { ...s, messages: s.messages.filter((_, k) => k !== i) };
+}
+const FOLGA_ECO_MS = 5 * 60_000;
+/** Recarga do histórico (reconexão) não apaga as provisórias que o servidor ainda não ecoou. */
+export function keepPendingUser(prev: LiveState | undefined, next: LiveState): LiveState {
+  // Eco que chegou enquanto a conexão estava caída já vem no histórico: essa provisória sai. Procura no
+  // histórico todo (não só no fim: sessão de agente empurra o eco para trás de dezenas de eventos em
+  // segundos, 28/11/2026) um eco de mesmo texto gravado a partir do envio; a folga cobre relógio torto.
+  const quando = (m: SdkMessage) => (m as { _when?: number })._when ?? 0;
+  const reais = next.messages.filter(m => m.type === 'user' && !isPendingUser(m));
+  const p = (prev?.messages.filter(isPendingUser) ?? []).filter(m => m.type === 'user' &&
+    !reais.some(r => r.type === 'user' && userText(r) === userText(m) && quando(r) >= quando(m) - FOLGA_ECO_MS));
+  return p.length ? { ...next, messages: [...next.messages, ...p] } : next;
 }
 
 /** Reconstrói o estado a partir das linhas persistidas + verdade do servidor sobre pendências. */
@@ -116,6 +154,7 @@ export function fromRows(rows: Row[], status: LiveStatus, pendingIds: { id: stri
       case 'permission_request': reqs.set(p.id, { id: p.id, toolName: p.toolName, input: p.input ?? {}, hasSuggestions: false, toolUseId: typeof p.toolUseId === 'string' ? p.toolUseId : undefined }); break;
       case 'permission_resolved': { const q = reqs.get(p.id); if (q) { q.decision = p.decision; if (typeof p.message === 'string') q.answer = p.message; } break; }
       case 'error': s = { ...s, error: String(p.message ?? 'erro') }; break;
+      case 'prompt_suggestion': s = { ...s, suggestion: String(p.suggestion ?? '') || null }; break;
       // Notas antigas da integração (antes do runner.aviso) viram o mesmo aviso.
       case 'integracao': s = pushMessage(s, { type: 'system', subtype: 'orion_aviso', text: String(p.texto ?? '') } as unknown as SdkMessage, whenOk); break;
       // Stop manual persistido (ver server/claude/runner.ts) — texto parcial reconstruído aqui, do
@@ -152,7 +191,8 @@ export function applyLive(s: LiveState, ev: any, now: number = Date.now()): Live
     // Novo turno rodando: a interrupção do turno anterior (se houve) não vale mais — mesma janela de
     // vida do erro genuíno logo abaixo (redundante com o reset em pushMessage no caminho normal, mas
     // essa é a primeira coisa que o servidor emite ao começar um turno — defesa a mais).
-    case 'status': return { ...s, status: ev.status, error: ev.status === 'running' ? null : s.error, interrupted: ev.status === 'running' ? null : s.interrupted };
+    case 'status': return { ...s, status: ev.status, error: ev.status === 'running' ? null : s.error, interrupted: ev.status === 'running' ? null : s.interrupted, suggestion: ev.status === 'running' ? null : s.suggestion };
+    case 'suggestion': return { ...s, suggestion: typeof ev.suggestion === 'string' && ev.suggestion ? ev.suggestion : null };
     case 'message': return pushMessage(s, ev.message, now);
     case 'partial': {
       const e = ev.event ?? {};

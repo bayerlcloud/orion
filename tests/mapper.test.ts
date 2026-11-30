@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { describeTool, reduceSdkMessages, thinkingLabel, markUnfinishedTools, TOOL_NAO_TERMINOU, TOOL_CORTADA_DEPLOY, hookBlockReason, relativeTime, formatDuration, estimateTokens, sumModelUsage, formatTokens, unifiedDiff, computeUsageBars, computeRealUsageBars, formatResetIn, filterSessions, groupSessions, formatAskAnswer, foldExpiredPermissions, currentPermission, charDiff, charDiffIfSimilar, annotateCharDiffs, parseTodos, taskStatusLabel, interruptedLabel, messageHistory, cycleMessageIndex, SPINNER_GLYPHS, SPINNER_GLYPH_SEQUENCE, spinnerGlyphAt, SPINNER_WORDS, spinnerWordDelayMs, pickSpinnerWord, toolRunningLabel, applyPendingToolWaitStatus, attachmentImageUrl, parseAgentTaskUsage, noteAgentTask, agentTaskDuration, formatAgentDuration, sumSessionTokens, agentTaskList, validateWorktreeName, sessionWorktreeName, isMacPlatform, micShortcutLabel, micErrorMessage, isMicPermissionError, accumulateFinalTranscript, composeDictationText, validateGroupName } from '../web/src/claude/mapper';
+import { describeTool, reduceSdkMessages, isCompactSummary, thinkingLabel, markUnfinishedTools, TOOL_NAO_TERMINOU, TOOL_CORTADA_DEPLOY, hookBlockReason, relativeTime, formatDuration, estimateTokens, sumModelUsage, formatTokens, unifiedDiff, computeUsageBars, computeRealUsageBars, formatResetIn, filterSessions, groupSessions, formatAskAnswer, foldExpiredPermissions, janelaDeEventos, currentPermission, charDiff, charDiffIfSimilar, annotateCharDiffs, parseTodos, taskStatusLabel, interruptedLabel, messageHistory, cycleMessageIndex, SPINNER_GLYPHS, SPINNER_GLYPH_SEQUENCE, spinnerGlyphAt, SPINNER_WORDS, spinnerWordDelayMs, pickSpinnerWord, toolRunningLabel, applyPendingToolWaitStatus, attachmentImageUrl, parseAgentTaskUsage, noteAgentTask, agentTaskDuration, formatAgentDuration, sumSessionTokens, agentTaskList, validateWorktreeName, sessionWorktreeName, isMacPlatform, micShortcutLabel, micErrorMessage, isMicPermissionError, accumulateFinalTranscript, composeDictationText, validateGroupName, semPrefixoNome } from '../web/src/claude/mapper';
 import { matchModelAlias, matchEffort } from '../web/src/claude/api';
 import type { ConvEvent, SdkMessage, SessionSummary, AgentTask, SessionGroupInfo } from '../web/src/claude/types';
 
@@ -275,10 +275,12 @@ describe('estimativa de tokens', () => {
     expect(formatTokens(25000)).toBe('25k');
     expect(formatTokens(2_000_000)).toBe('2.0M');
   });
-  it('result carrega tokens de modelUsage', () => {
-    const r = reduceSdkMessages([{ type: 'result', subtype: 'success', modelUsage: { m: { inputTokens: 100, outputTokens: 40 } } }])[0];
+  it('result carrega tokens do usage do turno (com cache); modelUsage acumulado só sem usage', () => {
+    const r = reduceSdkMessages([{ type: 'result', subtype: 'success', modelUsage: { m: { inputTokens: 210_000, outputTokens: 1_000_000 } }, usage: { input_tokens: 2, cache_read_input_tokens: 98, output_tokens: 40 } }])[0];
     expect(r.kind === 'result' && r.inputTokens).toBe(100);
     expect(r.kind === 'result' && r.outputTokens).toBe(40);
+    const f = reduceSdkMessages([{ type: 'result', subtype: 'success', modelUsage: { m: { inputTokens: 100, outputTokens: 40 } } }])[0];
+    expect(f.kind === 'result' && f.inputTokens).toBe(100);
   });
 });
 
@@ -748,9 +750,9 @@ describe('cycleMessageIndex', () => {
 
 describe('matchModelAlias', () => {
   it('sem modelo (null/undefined/vazio): default', () => {
-    expect(matchModelAlias(null)).toBe('opus');
-    expect(matchModelAlias(undefined)).toBe('opus');
-    expect(matchModelAlias('')).toBe('opus');
+    expect(matchModelAlias(null)).toBe('sonnet');
+    expect(matchModelAlias(undefined)).toBe('sonnet');
+    expect(matchModelAlias('')).toBe('sonnet');
   });
 
   it('alias exato', () => {
@@ -1377,5 +1379,51 @@ describe('filterSessions: só minhas', () => {
     const ss = [{ id: 'a', title: 'x', status: 'idle', updatedAt: 0, userId: 1 }, { id: 'b', title: 'y', status: 'idle', updatedAt: 0, userId: 2 }] as any;
     expect(filterSessions(ss, { userId: 1 }).map((s: any) => s.id)).toEqual(['a']);
     expect(filterSessions(ss, {}).length).toBe(2);
+  });
+});
+
+describe('compactação de contexto vira divisor, não mensagem do usuário', () => {
+  const txt = 'This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\nSummary:\n1. ...';
+  it('string e bloco de texto', () => {
+    const a = reduceSdkMessages([{ type: 'user', message: { content: txt } } as any]);
+    expect(a.map(e => e.kind)).toEqual(['compact']);
+    const b = reduceSdkMessages([{ type: 'user', message: { content: [{ type: 'text', text: txt }] } } as any]);
+    expect(b[0].kind === 'compact' && b[0].summary.startsWith('This session')).toBe(true);
+    expect(isCompactSummary('[Danilo] oi')).toBe(false);
+  });
+});
+
+describe('semPrefixoNome', () => {
+  it('tira o prefixo [Nome] e marca mensagens do Orion como sintéticas', () => {
+    expect(semPrefixoNome('[Danilo] oi\ntudo')).toEqual({ nome: 'Danilo', texto: 'oi\ntudo', sintetica: false });
+    expect(semPrefixoNome('[Orion] retomando').sintetica).toBe(true);
+    expect(semPrefixoNome('sem prefixo')).toEqual({ texto: 'sem prefixo', sintetica: false });
+  });
+});
+
+describe('janelaDeEventos', () => {
+  const evs = Array.from({ length: 10 }, (_, i) => ({ id: `e${i}`, kind: 'text', text: String(i) }) as unknown as ConvEvent);
+  it('mantém tudo quando cabe', () => {
+    const r = janelaDeEventos(evs, 10);
+    expect(r.escondidos).toBe(0);
+    expect(r.visiveis).toBe(evs);
+  });
+  it('corta do início e preserva o fim', () => {
+    const r = janelaDeEventos(evs, 4);
+    expect(r.escondidos).toBe(6);
+    expect(r.visiveis.map(e => e.id)).toEqual(['e6', 'e7', 'e8', 'e9']);
+  });
+  it('janela maior que a lista ou inválida não quebra', () => {
+    expect(janelaDeEventos(evs, 999).escondidos).toBe(0);
+    expect(janelaDeEventos(evs, 0).visiveis.map(e => e.id)).toEqual(['e9']);
+    expect(janelaDeEventos([], 400)).toEqual({ visiveis: [], escondidos: 0 });
+  });
+  it('recua o corte até o user mais próximo dentro da tolerância, não fora dela', () => {
+    const mk = (n: number, userEm: number[]) => Array.from({ length: n }, (_, i) => ({ id: `x${i}`, kind: userEm.includes(i) ? 'user' : 'text', text: '' }) as unknown as ConvEvent);
+    const perto = janelaDeEventos(mk(500, [30]), 400); // corte natural em 100, user em 30 (70 atrás)
+    expect(perto.escondidos).toBe(30);
+    expect(perto.visiveis[0].id).toBe('x30');
+    const longe = janelaDeEventos(mk(500, [10]), 400); // 90 atrás: fora da tolerância
+    expect(longe.escondidos).toBe(100);
   });
 });

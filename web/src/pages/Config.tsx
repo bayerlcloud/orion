@@ -12,6 +12,8 @@ type Settings = {
 };
 type LoginSnap = { state: 'idle' | 'starting' | 'awaiting_code' | 'exchanging' | 'done' | 'error'; url: string | null; error: string | null; output_tail: string };
 type TestResult = { ok: boolean; model: string; reply: string; ms: number; error: string | null; via: string };
+type Pessoa = { id: number; name: string; email: string; role: 'owner' | 'member'; sessions_private_default: boolean };
+type McpConnector = { url: string; token: string };
 
 export default function Config({ user }: { user: User }) {
   const [s, setS] = useState<Settings | null>(null);
@@ -24,6 +26,9 @@ export default function Config({ user }: { user: User }) {
   const [budget, setBudget] = useState<number | null>(null);
   const [login, setLogin] = useState<LoginSnap | null>(null);
   const [code, setCode] = useState('');
+  const [pessoas, setPessoas] = useState<Pessoa[] | null>(null);
+  const [mcp, setMcp] = useState<McpConnector | null>(null);
+  const [mcpMostrar, setMcpMostrar] = useState(false);
 
   async function load() {
     try {
@@ -31,13 +36,30 @@ export default function Config({ user }: { user: User }) {
       setS(r); setMode(r.defaults.permission_mode); setModel(r.defaults.model); setBudget(r.defaults.task_budget_tokens);
     } catch (e: any) { setMsg(e.message); }
   }
+  async function loadPessoas() {
+    try { const r = await api<{ users: Pessoa[] }>('/api/users'); setPessoas(r.users); } catch { /* ignora */ }
+  }
+  async function loadMcp() {
+    try { setMcp(await api<McpConnector>('/api/settings/mcp-connector')); } catch { /* ignora */ }
+  }
+  async function regenerarMcp() {
+    if (!(await confirmar('Gerar um token novo? Quem já tiver o conector adicionado em outro lugar para de funcionar até colar o novo.', { perigo: true }))) return;
+    setBusy(true);
+    try { setMcp(await api<McpConnector>('/api/settings/mcp-connector/regenerate', { method: 'POST' })); }
+    catch (e: any) { setMsg(e.message); } finally { setBusy(false); }
+  }
+  async function togglePrivacidade(id: number, v: boolean) {
+    setPessoas(ps => ps ? ps.map(p => p.id === id ? { ...p, sessions_private_default: v } : p) : ps);
+    try { await api(`/api/users/${id}/sessions-private-default`, { method: 'PUT', body: JSON.stringify({ sessions_private_default: v }) }); }
+    catch (e: any) { setMsg(e.message); await loadPessoas(); }
+  }
   async function loadLoginFlow() {
     try {
       const r = await api<LoginSnap>('/api/settings/claude-login');
       if (r.state === 'awaiting_code' || r.state === 'exchanging' || r.state === 'starting') { setLogin(r); }
     } catch { /* sem fluxo */ }
   }
-  useEffect(() => { void load(); void loadLoginFlow(); }, []);
+  useEffect(() => { void load(); void loadLoginFlow(); void loadPessoas(); void loadMcp(); }, []);
 
   if (user.role !== 'owner') return <div><h1>Configurações</h1><p className="muted">Só o admin vê esta página.</p></div>;
 
@@ -99,7 +121,7 @@ export default function Config({ user }: { user: User }) {
           </div>
         ) : (
           <div className="cfg-code-row">
-            <input value={code} onChange={e => setCode(e.target.value)} placeholder="cole aqui o código da página" autoFocus autoComplete="off"
+            <input value={code} onChange={e => setCode(e.target.value)} placeholder="cole aqui o código da página (Copiar código)" autoFocus autoComplete="one-time-code" name="claude-auth-code" spellCheck={false}
               onKeyDown={e => { if (e.key === 'Enter' && code.trim()) void sendCode(); }} />
             <button className="btn-primary" onClick={sendCode} disabled={busy || !code.trim() || login.state !== 'awaiting_code'}>{login.state === 'exchanging' ? 'Validando…' : 'Conectar'}</button>
             <button onClick={() => abrirLink(login.url)} disabled={!login.url} title="Reabrir a página de autorização">reabrir link</button>
@@ -149,6 +171,38 @@ export default function Config({ user }: { user: User }) {
         </div>
         <div className="cfg-actions"><button className="btn-primary" onClick={saveDefaults} disabled={busy}>Salvar padrões</button></div>
         <p className="muted small">O modo que pula permissões está bloqueado na c3 por configuração gerenciada e não aparece aqui de propósito.</p>
+      </section>
+
+      {pessoas && pessoas.some(p => p.role !== 'owner') && (
+        <section className="cfg-box">
+          <h2>Privacidade das sessões</h2>
+          <p>Ligado: as sessões novas dessa pessoa nascem privadas (só ela e você veem). Ela ainda pode abrir o olhinho em cada sessão pra deixar pública, e você sempre vê tudo.</p>
+          <table><tbody>
+            {pessoas.filter(p => p.role !== 'owner').map(p => (
+              <tr key={p.id}><th>{p.name}</th><td>
+                <label className="cfg-check">
+                  <input type="checkbox" checked={p.sessions_private_default} onChange={e => void togglePrivacidade(p.id, e.target.checked)} />
+                  sessões privadas por padrão
+                </label>
+              </td></tr>
+            ))}
+          </tbody></table>
+        </section>
+      )}
+
+      <section className="cfg-box">
+        <h2>Conector MCP e API</h2>
+        <p>Deixa o Orion chamável de fora, como conector MCP (adicionar personalizado). Só leitura: busca de memória e histórico do painel.</p>
+        {mcp && (
+          <table><tbody>
+            <tr><th>URL</th><td className="mono">{mcp.url}</td></tr>
+            <tr><th>Token</th><td className="mono">{mcpMostrar ? mcp.token : '•'.repeat(16)}</td></tr>
+          </tbody></table>
+        )}
+        <div className="cfg-actions">
+          <button onClick={() => setMcpMostrar(v => !v)} disabled={!mcp}>{mcpMostrar ? 'esconder token' : 'mostrar token'}</button>
+          <button onClick={regenerarMcp} disabled={busy || !mcp}>gerar token novo</button>
+        </div>
       </section>
 
       {s && s.meta.length > 0 && (

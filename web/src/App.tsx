@@ -1,21 +1,26 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import { api, type User } from './api';
+import { api, type User, EVENTO_SESSAO_EXPIROU } from './api';
+import { aplicarTema, temaValido, modoValido, type TemaId, type Modo, type VarianteEscuro } from './tema';
 import Login from './pages/Login';
-import Spec from './pages/Spec';
+const Spec = lazy(() => import('./pages/Spec'));
 import Placeholder from './pages/Placeholder';
-import ClaudePage from './claude/ClaudePage';
-import Drive from './pages/Drive';
-import Config from './pages/Config';
-import Whatsapp from './pages/Whatsapp';
-import Dash from './pages/Dash';
-import Arquivos from './pages/Arquivos';
-import Memoria from './pages/Memoria';
-import Perfil from './pages/Perfil';
-import Tarefas from './pages/Tarefas';
-import Tools from './pages/Tools';
+const ClaudePage = lazy(() => import('./claude/ClaudePage'));
+const Drive = lazy(() => import('./pages/Drive'));
+const Config = lazy(() => import('./pages/Config'));
+const Whatsapp = lazy(() => import('./pages/Whatsapp'));
+const Dash = lazy(() => import('./pages/Dash'));
+const Arquivos = lazy(() => import('./pages/Arquivos'));
+const Memoria = lazy(() => import('./pages/Memoria'));
+const Perfil = lazy(() => import('./pages/Perfil'));
+const Tarefas = lazy(() => import('./pages/Tarefas'));
+const Tools = lazy(() => import('./pages/Tools'));
+const Design = lazy(() => import('./pages/Design'));
 import { Dialogos } from './dialogo';
-import { IcoArquivos, IcoClaude, IcoConfig, IcoDash, IcoDrive, IcoMemoria, IcoSair, IcoSpec, IcoTarefas, IcoTools, IcoWhatsapp } from './icons';
+import { ChatDrawer } from './chat/ChatDrawer';
+import { IcoPainelDireito, useOrionPanel } from './OrionPanel';
+const OrionPanelBody = lazy(() => import('./OrionPanelBody'));
+import { IcoArquivos, IcoClaude, IcoConfig, IcoDash, IcoDesign, IcoDrive, IcoMemoria, IcoSair, IcoSpec, IcoSenhas, IcoTarefas, IcoTools, IcoWhatsapp } from './icons';
 
 const MENU = [
   // Claude primeiro: é a página que abre por padrão e onde a equipe passa o dia.
@@ -24,10 +29,12 @@ const MENU = [
   { to: '/arquivos', label: 'Arquivos', Icon: IcoArquivos },
   { to: '/tarefas', label: 'Tarefas', Icon: IcoTarefas },
   { to: '/tools', label: 'Tools', Icon: IcoTools },
+  { to: '/design', label: 'Design', Icon: IcoDesign },
   { to: '/drive', label: 'Drive', Icon: IcoDrive },
   { to: '/memoria', label: 'Memória', Icon: IcoMemoria },
   { to: '/spec', label: 'Spec', Icon: IcoSpec },
   { to: '/whatsapp', label: 'WhatsApp', Icon: IcoWhatsapp, ownerOnly: true },
+  { to: '/senhas', label: 'Senhas', Icon: IcoSenhas, ownerOnly: true },
   { to: '/config', label: 'Configurações', Icon: IcoConfig, ownerOnly: true },
 ];
 
@@ -60,10 +67,17 @@ function Avatar({ user, onLogout, onProfile }: { user: User; onLogout: () => voi
 
 export default function App() {
   const [user, setUser] = useState<User | null | undefined>(undefined);
+  // Login expirado em qualquer chamada (ver avisarSessaoExpirou em api.ts): volta pra tela de entrada na hora.
+  useEffect(() => {
+    const h = () => setUser(null);
+    window.addEventListener(EVENTO_SESSAO_EXPIROU, h);
+    return () => window.removeEventListener(EVENTO_SESSAO_EXPIROU, h);
+  }, []);
   const nav = useNavigate();
   const loc = useLocation();
   // Página do menu em que a pessoa está ('/claude', '/dash'…) e as que já foram abertas (ficam montadas).
   const page = '/' + (loc.pathname.split('/')[1] ?? '');
+  const [painel, togglePainel] = useOrionPanel();
   const [visited, setVisited] = useState<Set<string>>(() => new Set());
   useEffect(() => {
     // Atalhos de teclado das páginas escondidas checam isto para não agir fora da própria página.
@@ -72,7 +86,16 @@ export default function App() {
   }, [page]);
 
   useEffect(() => {
+    // tema é por usuário, salvo no servidor; aparelho novo (sem localStorage) precisa buscar aqui,
+    // senão fica no padrão até a pessoa abrir Configurações (bug relatado pelo Gustavo, 02/11/2026).
+    // Disparadas juntas (não em série): carregamento mais rápido em aparelho novo.
     api<{ user: User }>('/api/me').then(r => setUser(r.user)).catch(() => setUser(null));
+    api<{ mode: Modo; theme_light: TemaId; theme_dark: TemaId; dark_variant?: VarianteEscuro }>('/api/profile')
+      .then(p => aplicarTema({
+        modo: modoValido(p.mode), temaClaro: temaValido(p.theme_light, false), temaEscuro: temaValido(p.theme_dark, true),
+        variante: p.dark_variant === 'black' ? 'black' : 'dark',
+      }))
+      .catch(() => {});
   }, []);
 
   if (user === undefined) return <div className="center muted">carregando…</div>;
@@ -89,16 +112,19 @@ export default function App() {
     { path: '/arquivos', el: <Arquivos user={user} /> },
     { path: '/tarefas', el: <Tarefas user={user} /> },
     { path: '/tools', el: <Tools user={user} /> },
+    { path: '/design', el: <Design user={user} /> },
     { path: '/drive', el: <Drive user={user} /> },
     { path: '/memoria', el: <Memoria user={user} /> },
     { path: '/spec', el: <Spec user={user} /> },
     { path: '/whatsapp', el: <Whatsapp user={user} /> },
+    // Cofre de senhas: o Vaultwarden (container na c3) servido em /senhas/ pelo Caddy, embutido aqui.
+    { path: '/senhas', el: user.role === 'owner' ? <iframe src="/senhas/" title="Senhas" style={{ border: 0, width: '100%', height: '100%' }} /> : null },
     { path: '/config', el: <Config user={user} /> },
   ];
-  const wide = loc.pathname.startsWith('/claude') || loc.pathname.startsWith('/arquivos');
+  const wide = loc.pathname.startsWith('/claude') || loc.pathname.startsWith('/arquivos') || loc.pathname.startsWith('/senhas');
   const dash = loc.pathname.startsWith('/dash');
   return (
-    <div className="shell">
+    <div className={`shell ${painel ? 'has-orion' : ''}`}>
       <aside className="rail">
         <nav className="rail-nav">
           {MENU.filter(m => !m.ownerOnly || user.role === 'owner').map(m => (
@@ -116,18 +142,29 @@ export default function App() {
         {/* Páginas "vivas": cada página, depois de aberta uma vez, continua montada e só é escondida
             ao trocar de menu. Voltar é instantâneo (sem recarregar nem remontar) e ela segue se
             atualizando em segundo plano, igual às abas do Claude. */}
+        {/* Páginas fora do Claude baixam o próprio código só quando abertas (lazy): o celular abre mais rápido. */}
         {KEEP.filter(p => visited.has(p.path) || p.path === page).map(p => (
           <div key={p.path} className="page-keep" style={{ display: page === p.path ? 'contents' : 'none' }}>
-            {p.el}
+            <Suspense fallback={<div className="center muted">carregando…</div>}>{p.el}</Suspense>
           </div>
         ))}
         <Routes>
           <Route path="/" element={<Navigate to="/claude" replace />} />
           {KEEP.map(p => <Route key={p.path} path={p.path} element={null} />)}
-          <Route path="/perfil" element={<Perfil user={user} onSaved={() => api<{ user: User }>('/api/me').then(r => setUser(r.user)).catch(() => {})} />} />
+          <Route path="/perfil" element={<Suspense fallback={null}><Perfil user={user} onSaved={() => api<{ user: User }>('/api/me').then(r => setUser(r.user)).catch(() => {})} /></Suspense>} />
           <Route path="*" element={<Navigate to="/claude" replace />} />
         </Routes>
       </main>
+      <Suspense fallback={null}><OrionPanelBody user={user} /></Suspense>
+      {/* No Claude (pedido do Danilo, 04/10/2026): este botão troca de lugar com o ⋮ da barra de
+          abas — vira item normal da barra (ClaudePage.tsx), e o ⋮ assume este canto fixo. Nas
+          demais páginas, sem barra de abas, o canto continua sendo deste botão. */}
+      {!loc.pathname.startsWith('/claude') && (
+        <button className={`orion-toggle ${painel ? 'is-open' : ''}`} onClick={togglePainel} title={painel ? 'Fechar o Orion' : 'Abrir o Orion'} aria-label="Painel do Orion">
+          <IcoPainelDireito open={painel} />
+        </button>
+      )}
+      <ChatDrawer user={user} />
       <Dialogos />
     </div>
   );

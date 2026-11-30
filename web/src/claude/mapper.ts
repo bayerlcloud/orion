@@ -49,13 +49,21 @@ export function describeTool(name: string, input: unknown): { label: string; des
       const summary = qs.map(q => q.header || q.question).filter(Boolean).join(' · ');
       return { label: 'Pergunta', description: 'o Claude quer que você escolha', inputText: summary || undefined };
     }
+    case 'ExitPlanMode': return { label: 'Plano', description: typeof i.planFilePath === 'string' ? i.planFilePath : undefined, inputText: typeof i.plan === 'string' ? i.plan : '' };
     default: return { label: name, inputText: JSON.stringify(input ?? {}, null, 2) };
   }
 }
 
 function resultText(content: SdkContentBlock & { type: 'tool_result' }): string {
   if (typeof content.content === 'string') return content.content;
-  return (content.content ?? []).map(b => b.text).join('\n');
+  return (content.content ?? []).flatMap(b => b.type === 'text' ? [b.text] : []).join('\n');
+}
+
+function resultImages(content: SdkContentBlock & { type: 'tool_result' }): string[] | undefined {
+  if (typeof content.content === 'string') return undefined;
+  const imgs = (content.content ?? []).flatMap(b => b.type === 'image' && b.source?.type === 'base64' && b.source.data && /^image\/[\w.+-]+$/.test(b.source.media_type ?? '')
+    ? [`data:${b.source.media_type};base64,${b.source.data}`] : []);
+  return imgs.length ? imgs : undefined;
 }
 
 /** Reduz a lista de mensagens do SDK ao modelo de eventos da tela. Pura e idempotente. */
@@ -113,22 +121,32 @@ export function reduceSdkMessages(messages: SdkMessage[]): ConvEvent[] {
     if (m.type === 'user') {
       const c = m.message.content;
       const attachments = m.message.attachments;
-      if (typeof c === 'string') { if (c.trim() || attachments?.length) out.push({ id: nid(), kind: 'user', text: c, attachments }); continue; }
+      const when = typeof mWhen === 'number' ? mWhen : undefined;
+      const pending = (m as { _pending?: boolean })._pending ? true : undefined;
+      if (typeof c === 'string') {
+        if (isCompactSummary(c)) { out.push({ id: nid(), kind: 'compact', summary: c }); continue; }
+        if (c.trim() || attachments?.length) out.push({ id: nid(), kind: 'user', text: c, attachments, when, pending }); continue;
+      }
       for (const b of c) {
-        if (b.type === 'text' && b.text.trim()) out.push({ id: nid(), kind: 'user', text: b.text, attachments });
+        if (b.type === 'text' && isCompactSummary(b.text)) out.push({ id: nid(), kind: 'compact', summary: b.text });
+        else if (b.type === 'text' && b.text.trim()) out.push({ id: nid(), kind: 'user', text: b.text, attachments, when });
         else if (b.type === 'tool_result') {
           const idx = toolIndex.get(b.tool_use_id);
           if (idx === undefined) continue;
           const ev = out[idx];
           if (ev.kind !== 'tool') continue;
           const status: ToolStatus = b.is_error ? 'failure' : 'success';
-          out[idx] = { ...ev, output: resultText(b), isError: !!b.is_error, status };
+          out[idx] = { ...ev, output: resultText(b), images: resultImages(b), isError: !!b.is_error, status };
         }
       }
       continue;
     }
     if (m.type === 'result') {
-      const tok = sumModelUsage(m.modelUsage) ?? (m.usage ? { input: m.usage.input_tokens ?? 0, output: m.usage.output_tokens ?? 0 } : undefined);
+      // `usage` é do turno (entrada = input + cache lido + cache criado); `modelUsage` é o acumulado da sessão com o
+      // processo quente (27/11/2026), por isso só entra sem `usage`. Mesma conta de resultTokens no runner.
+      const tok = m.usage
+        ? { input: (m.usage.input_tokens ?? 0) + (m.usage.cache_read_input_tokens ?? 0) + (m.usage.cache_creation_input_tokens ?? 0), output: m.usage.output_tokens ?? 0 }
+        : sumModelUsage(m.modelUsage);
       out.push({ id: nid(), kind: 'result', ok: !m.is_error && m.subtype === 'success', durationMs: m.duration_ms, turns: m.num_turns, inputTokens: tok?.input, outputTokens: tok?.output, error: m.is_error ? (m.result ?? m.subtype) : undefined });
       continue;
     }
@@ -182,6 +200,18 @@ export function markUnfinishedTools(events: ConvEvent[], status: string): ConvEv
       : { ...e, status: 'warning' as ToolStatus, isError: true, output: e.output ?? TOOL_NAO_TERMINOU };
   }
   return out.every((e, k) => e === events[k]) ? events : out;
+}
+
+/** Mensagem sintética que o CLI injeta depois de compactar o contexto (texto fixo do Claude Code). */
+export const COMPACT_PREFIX = 'This session is being continued from a previous conversation';
+/** Separa o prefixo "[Nome] " que o servidor põe na mensagem do usuário. `sintetica`: autoria do próprio Orion (não é digitada por gente, sem Editar/Reenviar). */
+export function semPrefixoNome(texto: string): { nome?: string; texto: string; sintetica: boolean } {
+  const m = /^\[([^\]\n]{1,40})\]\s*/.exec(texto);
+  return m ? { nome: m[1], texto: texto.slice(m[0].length), sintetica: m[1] === 'Orion' } : { texto, sintetica: false };
+}
+
+export function isCompactSummary(text: string): boolean {
+  return text.trimStart().startsWith(COMPACT_PREFIX);
 }
 
 export function estimateTokens(text: string): number {
@@ -600,6 +630,30 @@ export function formatAskAnswer(questions: { header?: string; question: string }
  * assim se acumulam e, como a linha do tempo lista as permissões numa cauda (ver toConvEvents),
  * aparecem em sequência como uma fileira repetida de "Pedido expirado"/"Pergunta expirada".
  */
+/**
+ * Modo compacto da timeline (menu ⋮ > "Só pergunta e resposta"): esconde os passos do turno
+ * (ferramentas e pensamento) e deixa só a mensagem da pessoa e todo texto do Claude.
+ *
+ * Achado pelo Danilo (13/10/2026): a versão antiga tentava adivinhar qual texto era "narração"
+ * descartável (texto seguido de ferramenta antes do próximo texto). Quando uma ferramenta roda NO
+ * MEIO de uma resposta só (ex.: checa algo, continua escrevendo), a heurística comia a primeira
+ * metade real da resposta. Sem jeito confiável de diferenciar "vou olhar X…" de conteúdo de
+ * verdade, melhor nunca comer texto: mostra todo texto do Claude, só esconde ferramenta/pensamento.
+ */
+export function compactarTurno(turn: ConvEvent[]): ConvEvent[] {
+  return turn.filter(e => e.kind !== 'tool' && e.kind !== 'thinking');
+}
+
+/** Janela de renderização da timeline: só os últimos `visiveis` eventos (o fim, onde chegam os novos e o indicador "pensando"). */
+export const JANELA_EVENTOS = 400;
+export function janelaDeEventos(events: ConvEvent[], visiveis: number): { visiveis: ConvEvent[]; escondidos: number } {
+  let n = Math.max(0, events.length - Math.max(1, visiveis));
+  // Recua até o `user` mais próximo (tolerância de 80): a chave do 1º turno é o id do 1º evento, e cortar
+  // no meio de um turno remontava o turno parcial inteiro a cada evento novo do streaming.
+  for (let i = n; i > n - 80 && i > 0; i--) if (events[i].kind === 'user') { n = i; break; }
+  return n === 0 ? { visiveis: events, escondidos: 0 } : { visiveis: events.slice(n), escondidos: n };
+}
+
 export function foldExpiredPermissions(events: ConvEvent[]): ConvEvent[] {
   const out: ConvEvent[] = [];
   let i = 0;

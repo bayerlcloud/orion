@@ -1,10 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { marked } from 'marked';
 import type { AgentTask, AskQuestion, ConvEvent, UserAttachment } from './types';
-import { formatDuration, formatTokens, estimateTokens, thinkingLabel, unifiedDiff, annotateCharDiffs, parseTodos, taskStatusLabel, formatAskAnswer, foldExpiredPermissions, spinnerGlyphAt, spinnerWordDelayMs, pickSpinnerWord, SPINNER_GLYPH_INTERVAL_MS, attachmentImageUrl, splitAgentRows, agentRowLabel, agentRowMeta, agentOverflowLabel, agentOverflowMeta } from './mapper';
-import { Chevron, Copy, Check, Image, File } from './icons';
+import { formatDuration, formatTokens, estimateTokens, thinkingLabel, unifiedDiff, annotateCharDiffs, parseTodos, taskStatusLabel, formatAskAnswer, foldExpiredPermissions, janelaDeEventos, JANELA_EVENTOS, compactarTurno, spinnerGlyphAt, spinnerWordDelayMs, pickSpinnerWord, SPINNER_GLYPH_INTERVAL_MS, attachmentImageUrl, splitAgentRows, agentRowLabel, agentRowMeta, agentOverflowLabel, agentOverflowMeta , semPrefixoNome } from './mapper';
+import { createPortal } from 'react-dom';
+import { Chevron, Copy, Check, Image, File, Pencil, SendArrow, X } from './icons';
 import { InnerCallList } from './AgentMap';
-import Lightbox, { type LightboxImage } from './Lightbox';
+import Lightbox, { TextViewer, isTextAttachment, type LightboxImage } from './Lightbox';
+import { parseInline, parseMd } from './rich';
 import Ouvir from './Ouvir';
 import { api } from '../api';
 import perigoJson from '../../../deploy/root-perigo.json';
@@ -66,15 +68,20 @@ function Thinking({ e }: { e: Extract<ConvEvent, { kind: 'thinking' }> }) {
 }
 
 /**
- * Mensagem de texto do assistente — `message_07S1Yg` real: Markdown e, terminada a mensagem, uma
- * linha própria de 16px (`assistantActions`) com o botão "Copiar resposta" de 20px revelado no hover.
+ * Mensagem de texto do assistente. Ouvir e Copiar ficam juntos no canto superior direito do bloco,
+ * revelados no hover (antes "Copiar" era uma linha própria abaixo do texto, separada do ouvir — pedido
+ * do Danilo, 03/10/2026, achava "gambiarra").
  */
 function AssistantText({ e }: { e: Extract<ConvEvent, { kind: 'text' }> }) {
   return (
     <>
-      {!e.streaming && e.text && <Ouvir id={e.id} text={e.text} />}
+      {!e.streaming && e.text && (
+        <div className="cc-msg-actions">
+          <Ouvir id={e.id} text={e.text} />
+          <CopyButton text={e.text} title="Copiar resposta" className="cc-copy-response" />
+        </div>
+      )}
       <Md text={e.text} />
-      {!e.streaming && e.text && <div className="cc-actions"><CopyButton text={e.text} title="Copiar resposta" className="cc-copy-response" /></div>}
       {e.interrupted && <div className="cc-interrupted">{e.interrupted}</div>}
     </>
   );
@@ -227,6 +234,13 @@ function Tool({ e }: { e: Extract<ConvEvent, { kind: 'tool' }> }) {
       if (hasOut) body = <div className="cc-tool-body"><div className="cc-tool-grid"><Row label="OUT" text={outText} error={e.isError} /></div></div>;
       break;
     }
+    case 'ExitPlanMode': {
+      // Claude Code atual não manda o plano no input; quando aprovado, ele volta no resultado.
+      const plan = s(i.plan) ?? (e.output?.split('## Approved Plan:\n')[1] ?? '');
+      header = <><span className="cc-tool-name">Plano </span><span className="cc-tool-plain">{planTitle(plan)}</span></>;
+      body = <PlanLink plan={plan} />;
+      break;
+    }
     case 'Skill': {
       header = <><span className="cc-tool-name">{(s(i.skill) ?? '').replace(/^\//, '')}</span><span className="cc-tool-path"> skill</span></>;
       break;
@@ -246,6 +260,24 @@ function Tool({ e }: { e: Extract<ConvEvent, { kind: 'tool' }> }) {
     <div className={`cc-tool is-${e.status}`}>
       <div className="cc-tool-summary">{header}</div>
       {body}
+      {e.images && <ToolImages srcs={e.images} />}
+    </div>
+  );
+}
+
+/** Miniaturas das imagens que a ferramenta devolveu; clique abre no Lightbox. */
+function ToolImages({ srcs }: { srcs: string[] }) {
+  const [open, setOpen] = useState<number | null>(null);
+  const close = useCallback(() => setOpen(null), []);
+  const images: LightboxImage[] = srcs.map((src, k) => ({ src, alt: `Imagem ${k + 1} lida pelo Claude` }));
+  return (
+    <div className="cc-tool-images">
+      {images.map((m, k) => (
+        <button key={k} type="button" className="cc-tool-image" onClick={() => setOpen(k)} title="Ampliar">
+          <img src={m.src} alt={m.alt} loading="lazy" />
+        </button>
+      ))}
+      <Lightbox images={images} index={open} onClose={close} />
     </div>
   );
 }
@@ -303,8 +335,20 @@ function ToolBlock({ e, agentTasks }: { e: Extract<ConvEvent, { kind: 'tool' }>;
  * respostas" (com todas as perguntas respondidas) — clicar numa opção só marca/desmarca, não
  * finaliza mais sozinho (antes, o primeiro clique em qualquer pergunta já respondia tudo, e não
  * dava pra marcar mais de uma opção mesmo em pergunta multiSelect).
+ *
+ * X/Esc (pedido do Danilo, 29/10/2026, achado ao comparar com o popup real do Claude Code —
+ * `Og`/"Esc to cancel" no webview descompilado, ver PARIDADE.md): fecha sem responder, mandando
+ * `deny` com uma mensagem padrão pro Claude seguir sem a resposta, em vez de deixar o card
+ * travado pra sempre (só dava pra sair respondendo antes).
+ * Campo de texto livre antes do botão Enviar (mesma ordem do pedido): ele é outra forma de
+ * resposta, não deve vir depois da ação que já finaliza.
+ * Scroll do card inteiro (correção 29/10/2026, pedido do Danilo: com 2+ perguntas o card passava do
+ * topo da tela e o botão Enviar ficava inalcançável — o scroll só na lista de opções, de uma
+ * pergunta por vez, não bastava porque o total de perguntas empilhadas também precisa rolar).
+ * Texto livre + Enviar ficam FORA da área que rola (`cc-ask-foot`), sempre visíveis — só as
+ * perguntas/opções (`cc-ask-scroll`) rolam.
  */
-function AskAnswer({ questions, onDecide }: { questions: AskQuestion[]; onDecide?: (d: 'answer', msg?: string) => void }) {
+function AskAnswer({ questions, onDecide }: { questions: AskQuestion[]; onDecide?: (d: 'answer' | 'deny', msg?: string) => void }) {
   const [picks, setPicks] = useState<Record<number, Set<number>>>({});
   const [freeText, setFreeText] = useState('');
 
@@ -317,37 +361,49 @@ function AskAnswer({ questions, onDecide }: { questions: AskQuestion[]; onDecide
     });
   }
   function submit() {
+    // Texto livre manda sozinho (prioridade sobre as opções marcadas): o usuário pode preencher
+    // algumas opções e ainda preferir escrever a resposta de verdade no campo — ela que vale.
+    if (freeText.trim()) { onDecide?.('answer', freeText.trim()); return; }
     const picksArr = questions.map((q, qi) => [...(picks[qi] ?? [])].sort((a, b) => a - b).map(oi => q.options[oi].label));
     onDecide?.('answer', formatAskAnswer(questions, picksArr));
   }
-  const ready = questions.every((_, qi) => (picks[qi]?.size ?? 0) > 0);
+  function cancelar() { onDecide?.('deny', 'O usuário optou por não responder a esta pergunta agora.'); }
+  // Pedido do Danilo (30/10/2026): digitar no campo livre tem que bastar — antes o botão Enviar só
+  // habilitava com TODAS as perguntas marcadas, mesmo com texto escrito, e ficava cinza parecendo um
+  // campo vazio, sem dar pra entender por que não enviava.
+  const ready = !!freeText.trim() || questions.every((_, qi) => (picks[qi]?.size ?? 0) > 0);
 
   return (
-    <div className="cc-perm cc-ask">
-      {questions.map((q, qi) => (
-        <div key={qi} className="cc-ask-q">
-          {q.header && <div className="cc-ask-header">{q.header}</div>}
-          <div className="cc-ask-title">{q.question}{q.multiSelect && <span className="cc-ask-multi"> · escolha uma ou mais</span>}</div>
-          <div className="cc-ask-opts">
-            {q.options.map((o, oi) => {
-              const selected = picks[qi]?.has(oi) ?? false;
-              return (
-                <button key={oi} type="button" className={`cc-btn cc-ask-opt ${selected ? 'is-selected' : ''}`}
-                  onClick={() => toggle(qi, oi, !!q.multiSelect)} title={o.description} aria-pressed={selected}>
-                  <span className="cc-ask-opt-label">{o.label}</span>
-                  {o.description && <span className="cc-ask-opt-desc">{o.description}</span>}
-                </button>
-              );
-            })}
+    <div className="cc-perm cc-ask" tabIndex={0} onKeyDown={ev => { if (ev.key === 'Escape') { ev.preventDefault(); cancelar(); } }}>
+      <button type="button" className="cc-ask-close" onClick={cancelar} title="Fechar sem responder (Esc)" aria-label="Fechar sem responder"><X size={14} /></button>
+      <div className="cc-ask-scroll">
+        {questions.map((q, qi) => (
+          <div key={qi} className="cc-ask-q">
+            {q.header && <div className="cc-ask-header">{q.header}</div>}
+            <div className="cc-ask-title">{q.question}{q.multiSelect && <span className="cc-ask-multi"> · escolha uma ou mais</span>}</div>
+            <div className="cc-ask-opts">
+              {q.options.map((o, oi) => {
+                const selected = picks[qi]?.has(oi) ?? false;
+                return (
+                  <button key={oi} type="button" className={`cc-btn cc-ask-opt ${selected ? 'is-selected' : ''}`}
+                    onClick={() => toggle(qi, oi, !!q.multiSelect)} title={o.description} aria-pressed={selected}>
+                    <span className="cc-ask-opt-label">{o.label}</span>
+                    {o.description && <span className="cc-ask-opt-desc">{o.description}</span>}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
-      ))}
-      <div className="cc-ask-submit-row">
-        <button className="cc-btn cc-btn-primary" disabled={!ready} onClick={submit}>Enviar respostas</button>
+        ))}
       </div>
-      <input className="cc-perm-reject" placeholder="ou escreva sua própria resposta…" value={freeText} onChange={ev => setFreeText(ev.target.value)}
-        onKeyDown={ev => { if (ev.key === 'Enter' && freeText.trim()) onDecide?.('answer', freeText.trim()); }} />
-      <div className="cc-hints">Escolha as opções e clique em Enviar respostas · ou escreva a sua e Enter</div>
+      <div className="cc-ask-foot">
+        <input className="cc-perm-reject" placeholder="ou escreva sua própria resposta…" value={freeText} onChange={ev => setFreeText(ev.target.value)}
+          onKeyDown={ev => { if (ev.key === 'Enter' && freeText.trim()) onDecide?.('answer', freeText.trim()); }} />
+        <div className="cc-ask-submit-row">
+          <button className="cc-btn cc-btn-primary" disabled={!ready} onClick={submit}>Enviar respostas</button>
+        </div>
+        <div className="cc-hints">Escolha as opções e clique em Enviar respostas · ou escreva a sua e Enter · Esc fecha sem responder</div>
+      </div>
     </div>
   );
 }
@@ -390,7 +446,89 @@ function ElicitAnswer({ e, onDecide }: { e: Extract<ConvEvent, { kind: 'permissi
   );
 }
 
+/** Título do plano: o primeiro cabeçalho markdown, senão a primeira linha. */
+const planTitle = (plan: string) => (/^#{1,3}\s+(.+)$/m.exec(plan)?.[1] ?? plan.split('\n').find(l => l.trim()) ?? 'Plano').trim();
+
+// Planos cujo diálogo já abriu sozinho (não reabre a cada render/troca de aba).
+const planosAbertos = new Set<string>();
+
+/** Diálogo do plano (ExitPlanMode): plano inteiro em markdown, com aprovar ou continuar planejando. */
+function PlanDialog({ plan, onClose, onDecide }: { plan: string; onClose: () => void; onDecide?: (d: 'allow' | 'deny', msg?: string) => void }) {
+  const [fb, setFb] = useState('');
+  // Destino escolhido depois de montar: no primeiro render o `.cc` pode ainda não estar no DOM.
+  const [host, setHost] = useState<Element | null>(null);
+  useEffect(() => { setHost(document.querySelector('.cc') ?? document.body); }, []);
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopImmediatePropagation(); onClose(); } };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [onClose]);
+  if (!host) return null;
+  return createPortal(
+    <div className="dlg-bg cc-plan-bg" onClick={ev => { if (ev.target === ev.currentTarget) onClose(); }}>
+      <div className="dlg cc-plan-dlg" role="dialog" aria-label="Plano do Claude">
+        <div className="cc-plan-top">
+          <span className="dlg-titulo">Plano pronto para revisão</span>
+          <button type="button" className="cc-copy cc-copy-response" onClick={onClose} title="Fechar (Esc)" aria-label="Fechar"><X size={14} /></button>
+        </div>
+        <div className="cc-plan-body"><Md text={plan} /></div>
+        {onDecide && (
+          <div className="cc-plan-foot">
+            <textarea className="cc-plan-fb" rows={2} placeholder="Para continuar planejando, diga o que mudar (opcional)" value={fb} onChange={ev => setFb(ev.target.value)} />
+            <div className="cc-plan-btns">
+              <button type="button" className="cc-btn" onClick={() => { onDecide('deny', fb.trim() || 'Continue planejando.'); onClose(); }}>Continuar planejando</button>
+              <button type="button" className="cc-btn cc-btn-primary" onClick={() => { onDecide('allow'); onClose(); }}>Aprovar plano</button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>,
+    host,
+  );
+}
+
+/** Botão "Abrir plano" no bloco da ferramenta (histórico): só leitura. */
+function PlanLink({ plan }: { plan: string }) {
+  const [open, setOpen] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
+  if (!plan) return null;
+  return <>
+    <button type="button" className="cc-btn cc-plan-open" onClick={() => setOpen(true)}>Abrir plano</button>
+    {open && <PlanDialog plan={plan} onClose={close} />}
+  </>;
+}
+
+/** Cartão do plano no lugar do pedido de permissão; o diálogo abre sozinho na primeira vez. */
+function PlanApproval({ e, onDecide }: { e: Extract<ConvEvent, { kind: 'permission' }>; onDecide?: (d: 'allow' | 'deny', msg?: string) => void }) {
+  const plan = e.inputText || '';
+  const [open, setOpen] = useState(() => !e.decision && !planosAbertos.has(e.id));
+  useEffect(() => { if (open) planosAbertos.add(e.id); }, [open, e.id]);
+  const close = useCallback(() => setOpen(false), []);
+  const status = e.decision === 'allow' || e.decision === 'allow_always' ? 'Plano aprovado' : e.decision === 'deny' ? 'Plano devolvido: o Claude continua planejando' : e.decision === 'timeout' ? 'Pedido de aprovação expirado' : null;
+  return (
+    <div className={status ? 'cc-perm-done cc-plan-card' : 'cc-perm cc-plan-card'}>
+      {!status && <div className="cc-perm-bg" />}
+      <div className="cc-plan-row">
+        <div className="cc-plan-info">
+          <div className="cc-perm-head">{status ?? 'Plano pronto para revisão'}</div>
+          <div className="cc-plan-title">{planTitle(plan)}</div>
+        </div>
+        <div className="cc-plan-btns">
+          <button type="button" className="cc-btn" onClick={() => setOpen(true)}>Abrir plano</button>
+          {!status && <button type="button" className="cc-btn cc-btn-primary" onClick={() => onDecide?.('allow')}>Aprovar</button>}
+        </div>
+      </div>
+      {open && <PlanDialog plan={plan} onClose={close} onDecide={status ? undefined : onDecide} />}
+    </div>
+  );
+}
+
 export function Permission({ e, onDecide }: { e: Extract<ConvEvent, { kind: 'permission' }>; onDecide?: (d: 'allow' | 'allow_always' | 'deny' | 'answer', msg?: string) => void }) {
+  if (e.name === 'ExitPlanMode') return <PlanApproval e={e} onDecide={onDecide} />;
+  return <PermissionCard e={e} onDecide={onDecide} />;
+}
+
+function PermissionCard({ e, onDecide }: { e: Extract<ConvEvent, { kind: 'permission' }>; onDecide?: (d: 'allow' | 'allow_always' | 'deny' | 'answer', msg?: string) => void }) {
   const isAsk = !!(e.questions && e.questions.length);
   const [focused, setFocused] = useState(0);
   const [reject, setReject] = useState('');
@@ -505,7 +643,8 @@ export function PermissionDock({ event, onDecide }: { event?: Extract<ConvEvent,
  */
 /**
  * Texto da mensagem do usuário — `qH0` real com `maxHeight:60`: mais alto que 60px fica recolhido com
- * esmaecimento e um botão "Mostrar mais" no canto (visível no hover/foco); aberto, "Mostrar menos".
+ * esmaecimento e um botão "Mostrar mais" no canto (visível no hover/foco); clicar em qualquer ponto do
+ * bloco recolhido também abre (pedido do Danilo, 03/10/2026). Aberto, "Mostrar menos".
  */
 function UserText({ text }: { text: string }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -515,9 +654,9 @@ function UserText({ text }: { text: string }) {
   const clipped = tall && !open;
   return (
     <div className="cc-user-expandable">
-      <div className="cc-user-wrap">
+      <div className={`cc-user-wrap ${clipped ? 'is-clickable' : ''}`} onClick={clipped ? () => { if (!window.getSelection()?.toString()) setOpen(true); } : undefined}>
         <div ref={ref} className={`cc-user-text ${clipped ? 'is-collapsed' : ''}`} style={clipped ? { maxHeight: 60 } : undefined}>
-          {text}
+          <UserMd text={text} />
           {clipped && <div className="cc-user-fade" />}
         </div>
         {clipped && <div className="cc-user-more"><button type="button" className="cc-user-expand" onClick={() => setOpen(true)}>Mostrar mais</button></div>}
@@ -525,6 +664,30 @@ function UserText({ text }: { text: string }) {
       {open && tall && <div className="cc-user-more is-open"><button type="button" className="cc-user-expand" onClick={() => setOpen(false)}>Mostrar menos</button></div>}
     </div>
   );
+}
+
+/** Markdown leve do prompt (negrito, itálico, listas, links), montado com elementos React: nada de HTML cru. */
+function UserMd({ text }: { text: string }) {
+  const inline = (s: string) => parseInline(s).map((i, k) =>
+    i.kind === 'b' ? <b key={k}>{i.text}</b> : i.kind === 'i' ? <i key={k}>{i.text}</i>
+      : i.kind === 'a' ? <a key={k} href={i.href} target="_blank" rel="noopener noreferrer">{i.text}</a>
+        : <React.Fragment key={k}>{i.text.split(/(https?:\/\/[^\s)]+)/).map((p, j) => j % 2 ? <a key={j} href={p} target="_blank" rel="noopener noreferrer">{p}</a> : p)}</React.Fragment>);
+  const raw = text.split('\n');
+  const lines = parseMd(text);
+  const item = (k: number) => raw[k].replace(/^([-*•]|\d+[.)]) /, '');
+  const out: React.ReactNode[] = [];
+  for (let k = 0; k < lines.length;) {
+    const kind = lines[k].list;
+    if (kind) {
+      const items: React.ReactNode[] = [];
+      for (; k < lines.length && lines[k].list === kind; k++) items.push(<li key={k}>{inline(item(k))}</li>);
+      out.push(kind === 'ul' ? <ul key={`l${k}`}>{items}</ul> : <ol key={`l${k}`}>{items}</ol>);
+      continue;
+    }
+    out.push(<React.Fragment key={k}>{inline(raw[k])}{k < lines.length - 1 && !lines[k + 1].list ? '\n' : ''}</React.Fragment>);
+    k++;
+  }
+  return <>{out}</>;
 }
 
 /** Foto de quem escreveu (rota por nome); sem foto, cai na inicial. */
@@ -541,8 +704,22 @@ function useDisplayName(name: string): string {
   return full;
 }
 
-function UserName({ name }: { name: string }) {
-  return <div className="cc-user-name">{useDisplayName(name)}</div>;
+function UserName({ name, when }: { name: string; when?: number }) {
+  return (
+    <div className="cc-user-name">
+      {useDisplayName(name)}
+      {when !== undefined && <span className="cc-user-when">{formatQuando(when)}</span>}
+    </div>
+  );
+}
+
+/** Data + hora de envio, pt-BR: "06/10 17:15" (ano só se diferente do atual). */
+function formatQuando(when: number): string {
+  const d = new Date(when);
+  const comAno = d.getFullYear() !== new Date().getFullYear();
+  const data = d.toLocaleDateString('pt-BR', comAno ? { day: '2-digit', month: '2-digit', year: 'numeric' } : { day: '2-digit', month: '2-digit' });
+  const hora = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  return `${data} ${hora}`;
 }
 
 function UserAvatar({ name }: { name: string }) {
@@ -551,7 +728,7 @@ function UserAvatar({ name }: { name: string }) {
     <div className="cc-user-avatar" title={name} aria-hidden="true">
       {failed
         ? <span>{name.charAt(0).toUpperCase()}</span>
-        : <img src={`/api/profile/avatar/by-name/${encodeURIComponent(name)}`} alt="" loading="lazy" onError={() => setFailed(true)} />}
+        : <img src={`/api/profile/avatar/by-name/${encodeURIComponent(name)}`} alt="" onError={() => setFailed(true)} />}
     </div>
   );
 }
@@ -559,15 +736,17 @@ function UserAvatar({ name }: { name: string }) {
 function Attachments({ items }: { items: UserAttachment[] }) {
   const [preview, setPreview] = useState<number | null>(null);
   const closePreview = useCallback(() => setPreview(null), []);
+  const [textOpen, setTextOpen] = useState<UserAttachment | null>(null);
   const images: LightboxImage[] = items.flatMap(a => { const src = attachmentImageUrl(a); return src ? [{ src, alt: a.name }] : []; });
   return (
     <div className="cc-user-attach">
       {items.map((a, i) => {
         const url = attachmentImageUrl(a);
+        const open = url ? () => setPreview(images.findIndex(m => m.src === url)) : a.path && isTextAttachment(a.name, a.media_type) ? () => setTextOpen(a) : undefined;
         return (
-          <span key={i} className="cc-attach is-chip" title={a.name} role={url ? 'button' : undefined} tabIndex={url ? 0 : undefined}
-            onClick={url ? () => setPreview(images.findIndex(m => m.src === url)) : undefined}
-            onKeyDown={url ? e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setPreview(images.findIndex(m => m.src === url)); } } : undefined}>
+          <span key={i} className="cc-attach is-chip" title={a.name} role={open ? 'button' : undefined} tabIndex={open ? 0 : undefined}
+            onClick={open}
+            onKeyDown={open ? e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } } : undefined}>
             {url
               ? <img className="cc-attach-thumb" src={url} alt="" />
               : <span className="cc-attach-ico">{a.kind === 'image' ? <Image size={12} /> : <File size={12} />}</span>}
@@ -576,6 +755,8 @@ function Attachments({ items }: { items: UserAttachment[] }) {
         );
       })}
       <Lightbox images={images} index={preview} onClose={closePreview} />
+      {textOpen && <TextViewer name={textOpen.name} onClose={() => setTextOpen(null)}
+        load={() => fetch(`/api/claude/attachments?path=${encodeURIComponent(textOpen.path ?? '')}&type=text/plain`).then(r => { if (!r.ok) throw new Error(`erro ${r.status}`); return r.text(); })} />}
     </div>
   );
 }
@@ -688,10 +869,57 @@ function SubagentRows({ tasks }: { tasks: AgentTask[] }) {
   );
 }
 
-export default function Timeline({ events, onDecide, agentTasks, onResend }: { events: ConvEvent[]; onDecide?: (id: string, d: 'allow' | 'allow_always' | 'deny' | 'answer', msg?: string) => void; agentTasks?: AgentTask[]; onResend?: (prompt: string, attachments?: UserAttachment[]) => void }) {
+export default function Timeline({ events, onDecide, agentTasks, onResend, onEdit, hiddenTurns, onLoadAll, compacto, running }: { events: ConvEvent[]; onDecide?: (id: string, d: 'allow' | 'allow_always' | 'deny' | 'answer', msg?: string) => void; agentTasks?: AgentTask[]; onResend?: (prompt: string, attachments?: UserAttachment[]) => void; onEdit?: (prompt: string) => void; hiddenTurns?: number; onLoadAll?: () => void; compacto?: boolean; running?: boolean }) {
   // Colapsa fileiras de "expirado" consecutivas (deploy com restarts seguidos órfa vários pedidos
   // de permissão de uma vez — ver foldExpiredPermissions) num único bubble com contagem.
-  const folded = useMemo(() => foldExpiredPermissions(events), [events]);
+  const foldedAll = useMemo(() => foldExpiredPermissions(events), [events]);
+  // Virtualização por janela: sessão de agente chega a milhares de eventos num turno só e o React
+  // travava a aba renderizando tudo. Só o fim entra no DOM; o resto abre por botão ou rolando até o topo.
+  const [janela, setJanela] = useState(JANELA_EVENTOS);
+  const { visiveis: folded, escondidos } = useMemo(() => janelaDeEventos(foldedAll, janela), [foldedAll, janela]);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const topoRef = useRef<HTMLDivElement>(null);
+  const ampliar = useCallback(() => setJanela(j => j + JANELA_EVENTOS), []);
+  // Âncora de rolagem (29/11/2026): a mensagem que a pessoa está lendo (a 1ª que cruza o topo da tela) e a
+  // posição dela no conteúdo. Re-medida a cada rolagem e a cada mudança de altura (ResizeObserver), não só
+  // quando `folded` muda: antes ela era medida uma vez por commit e ficava velha quando mensagens longas se
+  // recolhiam logo depois (setTall) — no evento seguinte "compensava" o que já não existia e a leitura subia
+  // milhares de px (reproduzido no headless: -6434 px com a altura total igual). Balões do usuário ficam de
+  // fora porque são sticky: a posição deles muda com a rolagem.
+  const ancora = useRef<{ id: string; y: number } | null>(null);
+  const corrigir = useCallback((compensar: boolean) => {
+    const root = rootRef.current;
+    const sc = root?.closest('.cc-scroll');
+    if (!root || !sc) return;
+    const topo = sc.getBoundingClientRect().top;
+    const yDe = (el: Element) => el.getBoundingClientRect().top - topo + sc.scrollTop;
+    const a = ancora.current;
+    const velho = compensar && a && document.getElementById(`ev-${a.id}`);
+    if (a && velho) { const d = yDe(velho) - a.y; if (Math.abs(d) > 0.5) sc.scrollTop += d; }
+    ancora.current = null;
+    for (const el of Array.from(root.querySelectorAll('[id^="ev-"]:not(.cc-user-row)'))) {
+      if (el.getBoundingClientRect().bottom > topo) { ancora.current = { id: el.id.slice(3), y: yDe(el) }; break; }
+    }
+  }, []);
+  useLayoutEffect(() => corrigir(true), [folded, corrigir]);
+  useEffect(() => {
+    const root = rootRef.current;
+    const sc = root?.closest('.cc-scroll');
+    if (!root || !sc) return;
+    const ro = new ResizeObserver(() => corrigir(true));
+    ro.observe(root);
+    const onScroll = () => corrigir(false);
+    sc.addEventListener('scroll', onScroll, { passive: true });
+    return () => { ro.disconnect(); sc.removeEventListener('scroll', onScroll); };
+  }, [corrigir]);
+  const temEscondidos = escondidos > 0;
+  useEffect(() => {
+    const topo = topoRef.current;
+    if (!topo || !temEscondidos) return;
+    const io = new IntersectionObserver(es => { if (es.some(x => x.isIntersecting)) ampliar(); }, { root: rootRef.current?.closest('.cc-scroll') ?? null });
+    io.observe(topo);
+    return () => io.disconnect();
+  }, [temEscondidos, ampliar]);
   // Só agentes ATIVOS entram nas linhas dobráveis — mesma seleção do componente real (`MA1` recebe
   // as tasks do fold de "rodando"); concluídos/falhos já têm a linha `TaskAgent` de sempre acima.
   const liveAgents = useMemo(() => (agentTasks ?? []).filter(t => t.status === 'running' || t.status === 'waiting'), [agentTasks]);
@@ -706,6 +934,7 @@ export default function Timeline({ events, onDecide, agentTasks, onResend }: { e
     }
     return out;
   }, [folded]);
+  const ultimoUserId = useMemo(() => [...folded].reverse().find(x => x.kind === 'user' && !x.pending)?.id, [folded]);
   const renderEvent = (e: ConvEvent) => {
         if (e.kind === 'system') return null;
         if (e.kind === 'aviso') return <div key={e.id} className="cc-aviso">{e.text}</div>;
@@ -730,11 +959,16 @@ export default function Timeline({ events, onDecide, agentTasks, onResend }: { e
         // Pedidos de permissão nunca viram linha na conversa (igual à extensão: vivem só no card flutuante).
         if (e.kind === 'permission') return null;
         if (e.kind === 'busy') return <ThinkingIndicator key={e.id} />;
+        if (e.kind === 'compact') return (
+          <details key={e.id} className="cc-thinking cc-compact">
+            <summary><span>Contexto compactado</span><span className="cc-thinking-tokens"> · resumo do que veio antes</span><Chevron size={10} className="cc-chev" /></summary>
+            <div className="cc-thinking-body">{e.summary}</div>
+          </details>
+        );
         if (e.kind === 'blocked') {
           // O prompt guardado vem com o prefixo "[Nome] " que o servidor põe (header.ts); no reenvio
           // ele põe de novo, então sai aqui.
-          const pm = /^\[([^\]\n]{1,40})\]\s*/.exec(e.prompt);
-          const texto = pm ? e.prompt.slice(pm[0].length) : e.prompt;
+          const texto = semPrefixoNome(e.prompt).texto;
           return (
             <div key={e.id} className="cc-msg dot-failure">
               <div className="cc-blocked">
@@ -747,23 +981,32 @@ export default function Timeline({ events, onDecide, agentTasks, onResend }: { e
         }
         if (e.kind === 'user') {
           // Sessão multi-pessoa: o texto chega como "[Nome] ...". Vira card com foto + nome dentro.
-          const m = /^\[([^\]\n]{1,40})\]\s*/.exec(e.text);
           const sticky = e.text ? ' is-sticky' : '';
+          const { nome, texto: prompt, sintetica } = semPrefixoNome(e.text);
+          // Sem Editar/Reenviar em mensagem sintética nem na do turno que ainda está rodando.
+          const editavel = !sintetica && !e.pending && !(running && e.id === ultimoUserId);
           return (
-            <div key={e.id} className={`cc-user-row${sticky}`}>
-              <div className={`cc-user${m ? ' has-avatar' : ''}`}>
-                {m && <UserAvatar name={m[1]} />}
+            <div key={e.id} id={`ev-${e.id}`} className={`cc-user-row${sticky}${e.pending ? ' is-pending' : ''}`} title={e.pending ? 'Enviando…' : undefined}>
+              <div className={`cc-user${nome ? ' has-avatar' : ''}`}>
+                {nome && <UserAvatar name={nome} />}
                 <div className="cc-user-body">
-                  {m && <UserName name={m[1]} />}
-                  {e.text && <UserText text={m ? e.text.slice(m[0].length) : e.text} />}
+                  {nome && <UserName name={nome} when={e.when} />}
                   {e.attachments && e.attachments.length > 0 && <Attachments items={e.attachments} />}
+                  {e.text && <UserText text={prompt} />}
+                  {prompt.trim() && (
+                    <div className="cc-user-actions">
+                      <CopyButton text={prompt} title="Copiar prompt" className="cc-copy-response" />
+                      {editavel && onEdit && <button type="button" className="cc-copy cc-copy-response cc-user-act" title="Editar no compositor" aria-label="Editar" onClick={() => onEdit(prompt)}><Pencil size={14} /><span>Editar</span></button>}
+                      {editavel && onResend && <button type="button" className="cc-copy cc-copy-response cc-user-act" title="Reenviar a mesma mensagem" aria-label="Reenviar" onClick={() => onResend(prompt, e.attachments)}><SendArrow size={14} /><span>Reenviar</span></button>}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
           );
         }
         return (
-          <div key={e.id} className={`cc-msg ${dotClass(e)}`}>
+          <div key={e.id} id={`ev-${e.id}`} className={`cc-msg ${dotClass(e)}`}>
             {e.kind === 'text' && <AssistantText e={e} />}
             {e.kind === 'thinking' && <Thinking e={e} />}
             {e.kind === 'tool' && <ToolBlock e={e} agentTasks={agentTasks} />}
@@ -771,8 +1014,20 @@ export default function Timeline({ events, onDecide, agentTasks, onResend }: { e
         );
   };
   return (
-    <div className="cc-timeline">
-      {turns.map((t, i) => <div key={t[0]?.id ?? i} className="cc-turn">{t.map(renderEvent)}</div>)}
+    <div className="cc-timeline" ref={rootRef}>
+      {!!hiddenTurns && onLoadAll && (
+        <button type="button" className="cc-load-all" onClick={onLoadAll}>
+          Carregar {hiddenTurns} {hiddenTurns === 1 ? 'mensagem anterior' : 'mensagens anteriores'}
+        </button>
+      )}
+      {escondidos > 0 && (
+        <div ref={topoRef}>
+          <button type="button" className="cc-load-all" onClick={ampliar}>
+            Mostrar {Math.min(JANELA_EVENTOS, escondidos)} anteriores ({escondidos} escondidos)
+          </button>
+        </div>
+      )}
+      {turns.map((t, i) => <div key={t[0]?.id ?? i} className="cc-turn">{(compacto ? compactarTurno(t) : t).map(renderEvent)}</div>)}
       {liveAgents.length > 0 && <SubagentRows tasks={liveAgents} />}
     </div>
   );

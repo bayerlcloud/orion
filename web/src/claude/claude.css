@@ -67,11 +67,12 @@
 /* "Carregando sessões…" — espelha disconnectedState/reconnectSpinner da extensão real (mostrado no
    lugar da lista enquanto localSessionsLoaded é falso), em vez de pular direto pra "Nenhuma sessão". */
 .cc-loading { display: flex; align-items: center; gap: 8px; padding: 14px 8px; color: var(--cc-fg2); font-size: 12px; }
-.cc-item { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; border-radius: var(--r); width: 100%; text-align: left; min-width: 0; }
+.cc-item { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; border-radius: var(--r); width: 100%; text-align: left; min-width: 0; cursor: pointer; }
 .cc-item:hover { background: var(--cc-hover); }
 .cc-item.is-active { background: var(--cc-active); }
 .cc-item.is-active .cc-item-name { font-weight: 600; }
-.cc-item-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; padding: 0; }
+.cc-item-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; padding: 0; }
+.cc-item-name-text { display: inline-block; transition: transform linear; }
 .cc-item-edit { flex: 1; min-width: 0; background: var(--cc-bg); color: var(--cc-fg); border: 1px solid var(--cc-orange); border-radius: 4px; padding: 1px 5px; font: inherit; outline: none; }
 .cc-item-time { color: var(--cc-fg2); font-size: 12px; flex-shrink: 0; }
 .cc-item-actions { display: none; align-items: center; gap: 2px; flex-shrink: 0; }
@@ -102,10 +103,15 @@
 .cc-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100vh; }
 .cc-tabs { display: flex; align-items: stretch; border-bottom: 1px solid var(--cc-line); background: var(--cc-panel); }
 /* Só as abas rolam; o menu de ações fica fixo à direita. Barra de rolagem: regra global em ui.css. */
-.cc-tabs-scroll { display: flex; align-items: stretch; flex: 1; min-width: 0; overflow-x: auto; }
+.cc-tabs-scroll { display: flex; align-items: stretch; flex: 1; min-width: 0; min-height: 36px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+/* Altura fixa da barra (36px, igual ao botão do Orion), com ou sem abas; a rolagem das abas não engorda a barra. */
+.cc-tabs-scroll::-webkit-scrollbar { display: none; }
 .cc-tab { display: flex; align-items: center; gap: 6px; padding: 0 10px; height: 36px; border-right: 1px solid var(--cc-line); color: var(--cc-fg2); cursor: pointer; white-space: nowrap; max-width: 240px; }
-.cc-tab.is-active { background: var(--cc-bg); color: var(--cc-fg); }
-.cc-tab.is-drop { box-shadow: inset 2px 0 0 var(--cc-orange); } /* aba sob o arraste: marca onde a outra vai cair */
+.cc-tab.is-active { background: var(--cc-bg); color: var(--cc-fg); box-shadow: inset 0 -2px 0 var(--cc-orange); }
+/* Tracinho de onde a aba cai: antes (esquerda) ou depois (direita) da aba sob o arraste, conforme o
+   sentido do arraste — arrastando pra frente, cai depois da última, não antes dela. */
+.cc-tab.is-drop-before { box-shadow: inset 2px 0 0 var(--cc-orange); }
+.cc-tab.is-drop-after { box-shadow: inset -2px 0 0 var(--cc-orange); }
 .cc-tab-spark { color: var(--claude); }
 /* Dot de status na própria aba (destino do status da barra de título removida — ver PARIDADE-seletor.md). */
 .cc-tab-dot { width: 6px; height: 6px; }
@@ -128,7 +134,9 @@
    position:relative;flex:1;background-color:var(--app-primary-background);padding:20px 20px 40px`.
    `background` explícito aqui (antes herdava implicitamente de `.cc`) garante que `.cc-fade` (gradiente
    até essa MESMA cor, abaixo) sempre esmaeça pro fundo certo, não por acaso. */
-.cc-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; position: relative; background: var(--cc-bg); padding: 20px 20px 40px; }
+.cc-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; position: relative; background: var(--cc-bg); padding: 20px 20px 40px; overflow-anchor: none; }
+/* overflow-anchor: none (29/11/2026): a âncora manual da Timeline (janela de 400 eventos) já compensa o topo
+   que some; com a ancoragem nativa do Chrome junto, compensava duas vezes e a leitura saltava pra cima. */
 /* Camada de esmaecimento entre o texto que rola e o composer flutuante — `.messageGradient_07S1Yg`
    real, EXATO: `position:absolute;background:linear-gradient(to bottom,transparent 0%,
    var(--app-primary-background)100%);pointer-events:none;z-index:2;height:150px;bottom:0;left:0;
@@ -138,6 +146,10 @@
    de ferramenta longa e um ícone de onda SVG), nenhum deles aqui. O "passa por trás com uma camada"
    que o Bayerl descreveu é ESTE gradiente sólido (opaco no fim, não desfoque) — ver PARIDADE.md. */
 .cc-fade { position: absolute; left: 0; right: 0; bottom: 0; height: 150px; background: linear-gradient(to bottom, transparent 0%, var(--cc-bg) 100%); pointer-events: none; z-index: 2; }
+/* Tela "Olá, Orion." (sem sessão aberta): a fibra (Fibra.tsx) fica atrás da área que rola, então ela
+   perde o fundo opaco e o esmaecimento do composer flutuante. */
+.cc-chat.is-ola .cc-scroll { background: transparent; z-index: 1; }
+.cc-chat.is-ola .cc-fade { display: none; }
 .cc-status { display: flex; gap: 16px; padding: 3px 12px; font-size: 11px; color: var(--cc-fg2); border-top: 1px solid var(--cc-line); background: var(--cc-panel); }
 
 /* ===== linha do tempo ===== */
@@ -147,17 +159,19 @@
 .cc-timeline { max-width: none; } /* largura toda, pedido do Danilo 29/09/2026 (igual ao plugin no Antigravity) */
 
 /* mensagem do usuário — userMessageContainer/userMessage_07S1Yg: inline-block (largura do conteúdo), fundo e borda de input, raio 6, padding 4px 6px. Avatar + nome são nossos (mantidos a pedido). */
-.cc-user-row { margin: 4px 0 16px; }
+.cc-user-row { margin: 4px 0 10px; }
+.cc-user-row.is-pending .cc-user { opacity: .55; }
 /* Última mensagem do usuário presa no topo enquanto o chat rola por trás, com o esfumado embaixo: cópia
    do `.message_07S1Yg.stickyHeader_07S1Yg` do plugin (Antigravity 2.1.165, /srv/orion-reference). O
    sticky vale dentro do `.cc-turn` dela, então o turno seguinte empurra e toma o lugar. */
-.cc-user-row.is-sticky { position: sticky; top: -20px; z-index: 2; margin: 0 -20px 4px; padding: 14px 20px 12px; background-image: linear-gradient(to bottom, var(--cc-bg) calc(100% - 12px), transparent 100%); }
+.cc-user-row.is-sticky { position: sticky; top: -20px; z-index: 3; margin: 0 -20px 0; padding: 14px 20px 6px; background-image: linear-gradient(to bottom, var(--cc-bg) calc(100% - 12px), transparent 100%); }
 .cc-user-avatar { position: relative; width: 22px; height: 22px; border-radius: 50%; overflow: hidden; flex-shrink: 0; background: var(--accent, #6b6bff); color: #fff; font: 600 12px var(--font, inherit); display: flex; align-items: center; justify-content: center; box-shadow: 0 0 0 1px var(--cc-line); }
 .cc-user-avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .cc-user-name { font-size: 12px; font-weight: 600; color: var(--cc-fg); line-height: 22px; }
+.cc-user-when { margin-left: 6px; font-size: 10px; font-weight: 400; color: var(--cc-fg2); }
 /* Card da mensagem do usuário: largura toda, fundo mais escuro que a tela e avatar dentro (pedido do
    Danilo em 30/09/2026). Grid: avatar numa coluna, nome e texto na outra, alinhados. */
-.cc-user { --user-bg: color-mix(in srgb, var(--cc-bg) 78%, #000); display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 10px; position: relative; width: 100%; min-width: 0; border: 1px solid color-mix(in srgb, var(--cc-line) 70%, transparent); background: var(--user-bg); border-radius: 10px; padding: 10px 12px 14px; white-space: pre-wrap; word-break: break-word; overflow: hidden; user-select: text; box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 3%, transparent); }
+.cc-user { --user-bg: color-mix(in srgb, var(--cc-bg) 78%, #000); display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 10px; position: relative; width: 100%; min-width: 0; border: 1px solid color-mix(in srgb, var(--cc-line) 70%, transparent); background: var(--user-bg); border-radius: 10px; padding: 10px 12px; white-space: pre-wrap; word-break: break-word; overflow: hidden; user-select: text; box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 3%, transparent); }
 .cc-user.has-avatar { grid-template-columns: 22px minmax(0, 1fr); }
 .cc-user-body { min-width: 0; }
 /* qH0 (maxHeight 60) + expandableContainer_xGDvVg */
@@ -174,9 +188,9 @@
 .cc-user-expand:hover { transform: scale(1.05); }
 
 /* mensagem do assistente — message_07S1Yg + timelineMessage_07S1Yg */
-.cc-msg { --pt: 8px; position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 0; padding: var(--pt) 0 8px 30px; color: var(--cc-fg); user-select: text; }
+.cc-msg { --pt: 8px; position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 0; padding: var(--pt) 0 4px 30px; color: var(--cc-fg); user-select: text; }
 .cc-msg > * { max-width: 100%; }
-.cc-msg:has(.cc-actions) { padding-bottom: 0; }
+.cc-msg:has(.cc-msg-actions) { padding-bottom: 0; }
 .cc-user-row + .cc-msg, .cc-msg:first-child { --pt: 0px; }
 .cc-msg::before { content: ""; position: absolute; left: 9px; top: calc(var(--pt) + 7px); width: 7px; height: 7px; border-radius: 50%; background: var(--cc-fg2); z-index: 1; }
 .cc-msg::after { content: ""; position: absolute; left: 12px; top: 0; bottom: 0; width: 1px; background: color-mix(in srgb, var(--cc-fg) 22%, transparent); }
@@ -192,17 +206,18 @@
 @keyframes cc-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
 @keyframes cc-spin { to { transform: rotate(360deg); } }
 .cc-system { color: var(--cc-fg2); font-size: 12px; }
-/* assistantActions_07S1Yg: linha própria de 16px; copyResponseButton 20x20, aparece no hover da mensagem */
-.cc-actions { display: flex; align-items: center; gap: 2px; height: 16px; }
+/* Ouvir + Copiar juntos, no canto superior direito do bloco (pedido do Danilo, 03/10/2026: o botão de
+   copiar ficava numa linha própria abaixo do texto, "gambiarra" — agora no mesmo nível do ouvir). */
+.cc-msg-actions { position: absolute; top: var(--pt); right: 0; display: flex; align-items: center; gap: 4px; z-index: 2; }
 .cc-copy { display: flex; justify-content: center; align-items: center; color: var(--cc-fg2); background: none; border: 0; border-radius: 4px; padding: 2px; cursor: pointer; }
-.cc-copy-response { width: 20px; height: 20px; opacity: 0; transition: none; }
+.cc-copy-response { min-width: 24px; height: 24px; background: var(--cc-bg); }
 .cc-copy-response:hover { color: var(--cc-fg); background: var(--cc-bg2); }
-.cc-msg:hover .cc-copy-response, .cc-copy-response:focus { opacity: 1; }
-.cc-ouvir { position: absolute; top: var(--pt); right: 0; display: flex; align-items: center; gap: 2px; z-index: 2; }
+.cc-ouvir { display: flex; align-items: center; gap: 2px; }
 .cc-ouvir button { display: flex; align-items: center; justify-content: center; min-width: 24px; height: 24px; padding: 0 4px; color: var(--cc-fg2); background: var(--cc-bg); border: 0; border-radius: 4px; cursor: pointer; font-size: 11px; font-variant-numeric: tabular-nums; }
 .cc-ouvir button:hover { color: var(--cc-fg); background: var(--cc-bg2); }
 .cc-ouvir.is-on button { color: var(--cc-fg); }
-@media (hover: hover) { .cc-ouvir:not(.is-on) { opacity: 0; } .cc-msg:hover .cc-ouvir { opacity: 1; } }
+/* O grupo some no hover, exceto quando o Ouvir já está tocando/pausado (is-on) ou o copiar está com foco. */
+@media (hover: hover) { .cc-msg-actions:not(:has(.is-on)):not(:has(:focus)) { opacity: 0; } .cc-msg:hover .cc-msg-actions { opacity: 1; } }
 .cc-interrupted { color: var(--cc-fg2); width: 100%; font-style: italic; }
 
 /* thinking — thinkingV2_aHyQPQ */
@@ -372,16 +387,24 @@
 .cc-input-wrap { position: relative; }
 .cc-input { width: 100%; color: var(--cc-fg); font: inherit; outline: none; padding: 10px 36px 10px 14px; line-height: 1.5; min-height: 3em; max-height: 200px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; -webkit-user-select: text; user-select: text; }
 .cc-input-placeholder { position: absolute; top: 0; left: 0; right: 36px; padding: 10px 0 10px 14px; line-height: 1.5; color: var(--cc-fg2); pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cc-input-tab { margin-left: 8px; padding: 0 5px; border: 1px solid var(--cc-line); border-radius: 4px; font: inherit; font-size: .8em; color: var(--cc-fg2); }
+.cc-input b, .cc-input strong { font-weight: 600; }
+.cc-input a { color: #4a9eff; text-decoration: underline; cursor: text; }
+.cc-input ul, .cc-input ol { margin: 0; padding-left: 1.4em; }
+.cc-format-bar { position: absolute; z-index: 20; transform: translate(-50%, calc(-100% - 6px)); display: flex; gap: 2px; padding: 3px; background: var(--cc-panel); border: 1px solid var(--cc-line); border-radius: 6px; box-shadow: 0 4px 14px rgba(0,0,0,.25); }
+.cc-format-bar button { min-width: 26px; height: 24px; padding: 0 6px; border: 0; border-radius: 4px; background: transparent; color: var(--cc-fg); font-size: 12px; cursor: pointer; }
+.cc-format-bar button:hover { background: var(--cc-bg2); }
 .cc-composer-foot { display: flex; align-items: center; gap: 2px; min-width: 0; padding: 5px; border-top: .5px solid var(--cc-line); color: var(--cc-fg2); }
 /* footerButton_gGYT1w (V2): 26px de altura, ícone 26px, raio 5, sem fundo */
-.cc-foot-btn { display: inline-flex; align-items: center; gap: 0; height: 26px; min-width: 26px; padding: 0 8px 0 0; border-radius: 5px; color: var(--cc-fg); font-size: .85em; white-space: nowrap; }
+.cc-foot-btn { display: inline-flex; align-items: center; gap: 0; height: 26px; min-width: 26px; padding: 0; border-radius: 5px; color: var(--cc-fg); font-size: .85em; white-space: nowrap; }
+.cc-foot-btn:has(> span) { padding: 0 8px 0 0; }
 .cc-foot-btn > svg { width: 26px; height: 26px; padding: 3px; flex-shrink: 0; }
 .cc-foot-btn > span { line-height: 26px; overflow: hidden; text-overflow: ellipsis; max-width: 200px; }
 .cc-foot-btn:hover:not(.is-static) { background: var(--cc-hover); }
 .cc-foot-btn.is-static { cursor: default; color: var(--cc-fg2); }
 .cc-mode-btn { color: var(--cc-fg); }
 /* modelPill_gGYT1w: pílula única "Modelo Esforço" */
-.cc-model-pill { display: inline-flex; align-items: center; flex-shrink: 0; margin-left: 6px; padding: 0 8px; min-height: 18px; line-height: 18px; border-radius: 9999px; background: color-mix(in srgb, var(--cc-fg) 14%, transparent); color: var(--cc-fg); font-size: .85em; font-weight: 400; white-space: nowrap; }
+.cc-model-pill { display: inline-flex; align-items: center; flex-shrink: 0; margin-left: 6px; height: 26px; padding: 0 8px; border-radius: 5px; background: color-mix(in srgb, var(--cc-fg) 14%, transparent); color: var(--cc-fg); font-size: .85em; font-weight: 400; white-space: nowrap; }
 .cc-model-pill:hover { background: color-mix(in srgb, var(--cc-fg) 18%, transparent); }
 .cc-model-pill-effort { color: var(--cc-fg2); margin-left: 4px; }
 .cc-icon { display: inline-flex; padding: 5px; border-radius: 5px; color: var(--cc-fg2); }
@@ -405,6 +428,7 @@
 /* Ditado por voz (ver PARIDADE.md, mapper.ts — item 7 da seção 13, confirmado real 29/09/2026).
    Posição igual à extensão real (`.micButtonWrapper_cKsPxg{position:absolute;top:5px;right:0}`) —
    canto superior direito do campo, não na barra de rodapé com os outros botões. */
+.cc-field-wrap { position: relative; min-width: 0; }
 .cc-mic-wrap { position: absolute; z-index: 2; top: 5px; right: 4px; }
 .cc-mic { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 26px; padding: 0 6px; border-radius: 5px; color: var(--cc-fg2); }
 .cc-mic:hover:not(:disabled) { background: var(--cc-hover); color: var(--cc-fg); }
@@ -428,7 +452,7 @@
 .cc-composer.is-dragover { border-color: var(--cc-orange); background: color-mix(in srgb, var(--cc-orange) 8%, var(--cc-bg2)); }
 /* Linha de anexos e pill: cópia do plugin real (attachedFilesContainerAbove_cKsPxg + pill_lcdCYQ). A linha
    encosta nas bordas do compositor e é separada do texto por um traço. */
-.cc-attach-row { display: flex; gap: 4px; overflow-x: auto; padding: 6px; margin: 0; border-bottom: 1px solid var(--cc-line); }
+.cc-attach-row { display: flex; gap: 4px; overflow-x: auto; overscroll-behavior-x: contain; padding: 6px; margin: 0; border-bottom: 1px solid var(--cc-line); }
 .cc-attach-row > * { flex-shrink: 0; }
 .cc-attach { --pill-bg: color-mix(in srgb, var(--cc-bg2) 85%, var(--cc-fg2)); position: relative; overflow: hidden; display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box; height: 24px; min-width: 0; max-width: 180px; padding: 4px 6px 4px 4px; background: var(--pill-bg); border: 1px solid var(--cc-line); border-radius: 4px; font-size: 11px; color: var(--cc-fg); transition: border-color .15s; }
 .cc-attach[role=button] { cursor: pointer; }
@@ -441,7 +465,8 @@
 .cc-attach:hover .cc-attach-x, .cc-attach-x:focus-visible { opacity: 1; }
 .cc-attach-status { color: var(--cc-orange); }
 .cc-user-text { white-space: pre-wrap; }
-.cc-user-attach { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+.cc-user-attach { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 6px; }
+.cc-user-wrap.is-clickable { cursor: pointer; }
 
 /* ===== popup de imagem (Lightbox) ===== */
 /* Replica o "preview overlay" real da extensão (webview/index.js v2.1.282, componente AI0/yw) —
@@ -459,7 +484,7 @@
 .cc-preview-nav:hover { background: rgba(255,255,255,.25); }
 .cc-preview-nav.is-prev { left: 4vw; } .cc-preview-nav.is-prev svg { transform: scaleX(-1); }
 .cc-preview-nav.is-next { right: 4vw; }
-.cc-preview-strip { position: absolute; bottom: 3vh; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; max-width: 90vw; overflow-x: auto; padding: 4px; }
+.cc-preview-strip { position: absolute; bottom: 3vh; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; max-width: 90vw; overflow-x: auto; overscroll-behavior-x: contain; padding: 4px; }
 .cc-preview-strip button { flex-shrink: 0; padding: 0; border: 2px solid transparent; border-radius: 8px; background: none; cursor: pointer; opacity: .5; transition: opacity .15s, border-color .15s; }
 .cc-preview-strip button:hover { opacity: .85; }
 .cc-preview-strip button.is-on { opacity: 1; border-color: #fff; }
@@ -477,15 +502,16 @@
   .cc-side-toggle { display: inline-flex; align-items: center; justify-content: center; position: absolute; z-index: 5; top: 0; left: 0; width: 40px; height: 40px; color: var(--cc-fg2); border-right: 1px solid var(--cc-line) !important; background: var(--cc-panel) !important; }
   /* Abas numa linha (com espaço pro botão da gaveta), ações na linha de baixo com alvos de 36px. */
   .cc-tabs { flex-wrap: wrap; }
-  .cc-tabs-scroll { flex-basis: 100%; padding-left: 40px; }
+  .cc-tabs-scroll { flex-basis: 100%; padding-left: 40px; min-height: 40px; }
   .cc-tab { height: 40px; max-width: 70vw; }
   .cc-tab-x { opacity: 1; padding: 6px; }
   .cc-tab-actions { flex: 1 1 100%; justify-content: space-between; gap: 0; padding: 0 4px; border-top: 1px solid var(--cc-line); }
   .cc-tab-actions .cc-icon { padding: 9px; }
   .cc-scroll { padding: 12px 12px 40px; }
-  .cc-float { left: 8px; right: 8px; bottom: 8px; }
-  .cc-send, .cc-foot-btn, .cc-mic { min-height: 36px; min-width: 36px; }
-  .cc-send { width: 36px; height: 36px; }
+  .cc-float { left: 12px; right: 12px; bottom: env(safe-area-inset-bottom); }
+  .cc-send, .cc-foot-btn, .cc-mic { min-height: 40px; min-width: 40px; }
+  .cc-send { width: 44px; height: 44px; }
+  .cc-user-actions .cc-copy-response { min-width: 36px; height: 36px; }
   .cc-foot-btn > span { max-width: 110px; }
   /* Rodapé do compositor numa linha só: o botão de enviar nunca desce; o que sobra encolhe com "…". */
   .cc-composer-foot { flex-wrap: nowrap; }
@@ -506,7 +532,9 @@
 
 /* ===== adições: modo real ===== */
 .cc-banner { background: #3f3225; color: var(--cc-warning); padding: 8px 18px; font-size: 12px; border-bottom: 1px solid var(--cc-line); }
-.cc-error-bar { background: #3a1f1c; color: #f0b3a8; padding: 6px 18px; font-size: 12px; border-bottom: 1px solid var(--cc-line); }
+.cc-error-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: #3a1f1c; color: #f0b3a8; padding: 6px 18px; font-size: 12px; border-bottom: 1px solid var(--cc-line); }
+.cc-error-bar button { flex-shrink: 0; color: inherit; background: none; border: 0; cursor: pointer; font-size: 14px; line-height: 1; opacity: .7; }
+.cc-error-bar button:hover { opacity: 1; }
 /* Banner "conexão perdida" do stream ao vivo (SSE) — espelha disconnectedText/reconnectSpinner da
    extensão real (webview/index.js v2.1.282): o navegador já reconecta sozinho (EventSource nativo),
    isso é só pra avisar que aconteceu, não silêncio total. */
@@ -518,12 +546,58 @@
    Banner no topo do corpo da sessão — espelha `worktreeBanner_aqhumA` da extensão real: neutro (não
    é aviso/erro, por isso NÃO reaproveita `.cc-banner`, que é sempre amarelo/vermelho aqui), pill com
    o nome no mesmo estilo de badge que o resto da tela já usa. */
-.cc-worktree-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 18px 0; padding: 6px 6px 6px 12px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-panel); font-size: 12px; color: var(--cc-fg2); }
+.cc-worktree-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 12px; padding: 6px 6px 6px 12px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-panel); font-size: 12px; color: var(--cc-fg2); }
 .cc-worktree-banner-left { display: flex; align-items: center; gap: 6px; overflow: hidden; }
+.cc-fora { align-items: flex-start; padding-right: 4px; }
+.cc-fora-corpo { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.cc-fora-titulo { color: var(--cc-fg); font-weight: 600; margin-bottom: 2px; }
+.cc-fora-x { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border: 0; border-radius: 5px; background: transparent; color: var(--cc-fg2); cursor: pointer; }
+.cc-fora-x:hover { color: var(--cc-fg); background: color-mix(in srgb, var(--cc-fg) 10%, transparent); }
 .cc-worktree-banner-name { border-radius: 4px; background: color-mix(in srgb, var(--cc-fg) 10%, transparent); color: var(--cc-fg); padding: 2px 8px; font-size: .95em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* .cc-head/.cc-head-meta removidos (29/09/2026): a barra de título entre as abas e o chat saiu — a extensão real não a tem (ver PARIDADE-seletor.md). */
 .cc-empty-state { max-width: 520px; margin: 60px auto; text-align: center; }
 .cc-brand-big { font-size: 20px; margin-bottom: 12px; color: var(--claude); }
+/* Caixa da tela "Olá, Orion." (ClaudePage.tsx): vidro sobre a fibra, projeto lembrado no aparelho,
+   microfone (Ditado.tsx) e Enviar. Trazido do Cérebro DDC em 17/11/2026, com os tokens do Orion. */
+.cc-ola { position: relative; z-index: 1; min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; padding: 24px 0; text-align: center; }
+.cc-ola h1 { margin: 0; font-size: 32px; line-height: 40px; font-weight: 600; letter-spacing: -.02em; color: var(--cc-fg); display: inline-flex; align-items: center; gap: 10px; }
+.cc-ola-cursor { display: inline-block; width: 2px; height: 30px; background: var(--fibra-clara); animation: cc-ola-pisca 1s steps(2) infinite; }
+@keyframes cc-ola-pisca { 50% { opacity: 0; } }
+.cc-ola p { margin: 8px 0 0; font-size: 16px; line-height: 24px; color: var(--cc-fg2); }
+.cc-ola-compor { width: min(760px, 100%); display: flex; flex-direction: column; border: 1px solid color-mix(in srgb, var(--cc-fg2) 35%, transparent); border-radius: 16px; background: color-mix(in srgb, var(--cc-bg2) 84%, transparent); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); padding: 12px 12px 8px; text-align: left; transition: border-color .15s; }
+.cc-ola-compor:focus-within { border-color: var(--fibra-clara); }
+.cc-ola-compor textarea { width: 100%; min-height: 48px; max-height: 40vh; resize: none; background: none; border: 0; outline: none; color: var(--cc-fg); font: inherit; font-size: 16px; line-height: 24px; padding: 4px 6px; }
+.cc-ola-compor textarea::placeholder { color: var(--cc-fg2); }
+/* Uma linha só: o select e o rótulo do modo encolhem; microfone e Enviar nunca quebram pra baixo (o contador do ditado alarga o microfone). */
+.cc-ola-foot { display: flex; align-items: center; gap: 6px; margin-top: 6px; min-width: 0; }
+.cc-ola-foot select { flex: 0 1 auto; min-width: 96px; }
+.cc-ola-modo { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc-ola-foot .cc-ola-mic, .cc-ola-foot .cc-ola-enviar { flex: 0 0 auto; }
+.cc-ola-foot select { font: inherit; font-size: 12px; height: 30px; padding: 0 28px 0 10px; border-radius: 8px; border: 1px solid var(--cc-line); background: var(--cc-bg2) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%237a80a3' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 8px center / 14px; color: var(--cc-fg); appearance: none; cursor: pointer; max-width: 220px; }
+.cc-ola-foot select option { background: var(--cc-bg2); color: var(--cc-fg); }
+.cc-ola-modo { font-size: 12px; color: var(--cc-fg2); padding: 0 6px; }
+/* Microfone antes do Enviar: os dois ficam à direita; sem microfone (navegador sem suporte) o Enviar vai sozinho. */
+.cc-ola-foot .cc-ola-mic { margin-left: auto; }
+.cc-ola-foot .cc-ola-mic .ditado-btn { height: 34px; min-width: 34px; }
+.cc-ola-foot .cc-ola-mic + .cc-ola-enviar { margin-left: 0; }
+.cc-ola-enviar { margin-left: auto; height: 34px; padding: 0 16px; border-radius: 8px; border: 0; background: var(--accent); color: #fff; font-weight: 600; font-size: 13px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.cc-ola-enviar:hover:not(:disabled) { background: var(--accent-2); }
+.cc-ola-enviar:disabled { opacity: .45; cursor: not-allowed; }
+.cc-ola-sugestoes { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; max-width: 760px; }
+.cc-ola-sugestoes button { height: 32px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--cc-line); background: color-mix(in srgb, var(--cc-bg2) 60%, transparent); color: var(--cc-fg2); font-size: 12px; white-space: nowrap; cursor: pointer; }
+.cc-ola-sugestoes button:hover { background: var(--cc-bg2); color: var(--cc-fg); border-color: color-mix(in srgb, var(--cc-fg2) 45%, transparent); }
+.cc-ola-nota { font-size: 12px; color: var(--cc-fg2); max-width: 520px; }
+@media (max-width: 800px) {
+  .cc-ola { gap: 20px; padding: 12px 0; }
+  .cc-ola h1 { font-size: 26px; line-height: 32px; }
+  .cc-ola-cursor { height: 24px; }
+  .cc-ola p { font-size: 14px; line-height: 20px; }
+  .cc-ola-sugestoes, .cc-ola-nota { display: none; }
+  .cc-ola-enviar { height: 40px; }
+  .cc-ola-foot .cc-ola-mic .ditado-btn { height: 40px; min-width: 40px; }
+  .cc-ola-foot select { height: 36px; font-size: 14px; }
+  .cc-ola-modo { display: none; }
+}
 .cc-select { appearance: none; border: 0; cursor: pointer; }
 .cc-select option { background: var(--cc-bg2); color: var(--cc-fg); }
 .cc-stop { background: var(--cc-failure); }
@@ -531,6 +605,13 @@
 .cc-tab-actions .cc-icon { padding: 3px; }
 
 /* pergunta do Claude (AskUserQuestion) */
+.cc-ask { position: relative; display: flex; flex-direction: column; max-height: min(70vh, 560px); }
+.cc-ask-close { position: absolute; top: 0; right: 0; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; color: var(--cc-fg2); background: transparent; border: none; border-radius: 6px; cursor: pointer; }
+.cc-ask-close:hover { background: var(--cc-bg2); color: var(--cc-fg); }
+/* As perguntas/opções rolam aqui dentro; texto livre + Enviar (`.cc-ask-foot`) ficam fora, sempre
+   visíveis, pra nunca mais ficar inalcançável com 2+ perguntas empilhadas. */
+.cc-ask-scroll { overflow-y: auto; padding-right: 24px; min-height: 0; }
+.cc-ask-foot { flex-shrink: 0; padding-top: 8px; }
 .cc-ask-q { margin-bottom: 8px; }
 .cc-ask-header { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--cc-fg2); }
 .cc-ask-title { font-weight: 600; margin: 2px 0 8px; }
@@ -540,7 +621,7 @@
 .cc-ask-opt-desc { font-size: 12px; color: var(--cc-fg2); }
 .cc-ask-opt.is-selected { border-color: var(--cc-orange); background: color-mix(in srgb, var(--cc-orange) 14%, var(--cc-bg2)); }
 .cc-ask-multi { font-weight: 400; font-size: 12px; color: var(--cc-fg2); }
-.cc-ask-submit-row { display: flex; justify-content: flex-end; }
+.cc-ask-submit-row { display: flex; justify-content: flex-end; margin-top: 8px; }
 .cc-perm-exp { color: var(--cc-warning); }
 
 /* ===== conta e uso ===== */
@@ -559,6 +640,32 @@
 .cc-search input::placeholder { color: var(--cc-fg2); }
 .cc-search-clear { display: inline-flex; padding: 2px; border-radius: 3px; color: var(--cc-fg2); }
 .cc-search-clear:hover { background: var(--cc-hover); }
+
+/* Busca DENTRO da conversa aberta (botão na barra de abas) — mesma cara do .cc-search da Sidebar,
+   mas fixa no topo do chat, com contador e navegação entre os achados. */
+.cc-conv-search { display: flex; align-items: center; gap: 6px; padding: 5px 18px; border-bottom: 1px solid var(--cc-line); background: var(--cc-bg2); }
+.cc-conv-search input { flex: 1; min-width: 0; background: none; border: 0; color: var(--cc-fg); font: inherit; font-size: 12px; outline: none; }
+.cc-conv-search input::placeholder { color: var(--cc-fg2); }
+.cc-conv-search-count { font-size: 11px; color: var(--cc-fg2); white-space: nowrap; min-width: 32px; text-align: right; }
+.cc-search-hit { animation: cc-search-hit-flash 1.4s ease; }
+@keyframes cc-search-hit-flash {
+  0%, 100% { background: none; }
+  15% { background: color-mix(in srgb, var(--cc-orange) 28%, transparent); }
+}
+
+/* Troca busca <-> filtros sem empurrar o resto da lista: as duas ficam sobrepostas no
+   mesmo bloco (altura fixa), fbar some rápido (fadeout), lupa desliza e o campo nasce
+   crescendo da esquerda com aceleração/desaceleração; fechar faz o caminho inverso. */
+.cc-fbar-wrap { position: relative; height: 26px; margin: 2px 0; }
+.cc-fbar-wrap .cc-fbar { margin: 0; transition: opacity .1s linear; }
+.cc-fbar-wrap.is-searching .cc-fbar { opacity: 0; pointer-events: none; transition-duration: .08s; }
+.cc-fbar-wrap .cc-search {
+  position: absolute; left: 0; top: 0; right: 0; z-index: 1; margin: 0;
+  height: 26px; box-sizing: border-box; padding: 0 8px;
+  width: 30px; opacity: 0; overflow: hidden; pointer-events: none;
+  transition: width .32s cubic-bezier(.65,0,.35,1), opacity .18s ease .08s;
+}
+.cc-fbar-wrap.is-searching .cc-search { width: 100%; opacity: 1; pointer-events: auto; }
 .cc-active { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 10px; color: var(--cc-fg2); }
 .cc-active:hover { background: var(--cc-hover); }
 .cc-active.is-on { background: color-mix(in srgb, var(--cc-orange) 22%, transparent); color: var(--cc-fg); }
@@ -872,17 +979,22 @@
 @media (prefers-reduced-motion: reduce) { .cc-loading span { animation: none; opacity: .6; } }
 
 /* Tela de escolha do projeto numa sessão nova: lista simples no centro do chat, Neutro por último. */
-.cc-pick-project { display: flex; flex-direction: column; align-items: center; gap: 10px; margin: 12vh auto 0; max-width: 360px; }
-.cc-pick-list { display: flex; flex-direction: column; gap: 4px; width: 100%; }
+.cc-pick-project { display: flex; flex-direction: column; align-items: center; gap: 10px; margin: 12vh auto 0; max-width: 640px; }
+.cc-pick-list { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; width: 100%; }
 .cc-pick-list button { text-align: left; padding: 9px 12px; border-radius: 6px; border: 1px solid var(--cc-line); background: var(--cc-bg2); color: var(--cc-fg); font: inherit; cursor: pointer; }
 .cc-pick-list button:hover { background: var(--cc-hover); }
-.cc-pick-list .is-neutro { margin-top: 8px; display: flex; justify-content: space-between; align-items: baseline; }
+.cc-pick-list .is-neutro { grid-column: 1 / -1; margin-top: 8px; display: flex; justify-content: space-between; align-items: baseline; }
 .cc-pick-list .is-neutro span { color: var(--cc-fg2); font-size: 12px; }
 
 /* Lista de sessões: selo do projeto (padrão único pra todos) e fotinho de quem criou. */
 .cc-item-project { flex-shrink: 0; max-width: 90px; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--cc-line); color: var(--cc-fg2); font-size: 10px; line-height: 14px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.cc-item-private { flex-shrink: 0; display: inline-flex; color: var(--cc-fg2); }
+.cc-item-pinned { flex-shrink: 0; display: inline-flex; color: var(--cc-accent, #e0a526); }
+.cc-item-act.is-on { color: var(--cc-accent, #e0a526); }
 .cc-item-avatar { flex-shrink: 0; width: 16px; height: 16px; border-radius: 50%; overflow: hidden; display: inline-flex; align-items: center; justify-content: center; background: var(--cc-bg2); color: var(--cc-fg2); font-size: 9px; font-weight: 600; box-shadow: 0 0 0 1px var(--cc-line); }
 .cc-item-avatar img { width: 100%; height: 100%; object-fit: cover; }
+/* Aba fora de foco: fotinho em P&B, pra destacar de cara qual aba está ativa (pedido do Danilo, 04/10/2026). */
+.cc-tab:not(.is-active) .cc-item-avatar img { filter: grayscale(1); }
 
 /* Lista de sessões recolhida pelo ícone do Claude no menu (só no desktop; no celular ela já é gaveta). */
 @media (min-width: 801px) {
@@ -905,8 +1017,14 @@
 .cc-jump-icon { transform: rotate(180deg); width: 18px; height: 18px; }
 @media (max-width: 800px) { .cc-jump { width: 36px; height: 36px; } }
 
-/* Ditado: transcrevendo no servidor (entre parar a gravação e o texto chegar). */
-.cc-mic.is-busy .cc-mic-icon { animation: cc-pulse 1s ease-in-out infinite; }
+/* Ditado: transcrevendo no servidor (entre parar a gravação e o texto chegar) — o próprio ícone do
+   microfone vira um spinner (`.cc-spinner`, pedido do Danilo, 04/10/2026), não só pulsa como gravando. */
+/* Marcador de onde o ditado nasce: span de verdade METIDO no texto (ver insertMarkerEl em
+   Composer.tsx), não um overlay calculado em pixel — por isso SEM position/top/left aqui: ele é
+   só mais um caractere no fluxo normal, empurra o que vem depois e SEM font-size próprio herda o
+   tamanho do campo pela cascata (pedido do Danilo, 04/10/2026: se um dia a fonte do campo mudar,
+   o marcador tem que acompanhar sozinho). Cor do Claude pra não se confundir com o texto real. */
+.cc-mic-marker { color: var(--claude); user-select: none; animation: cc-pulse 1.1s ease-in-out infinite; }
 
 /* Lista lateral no modo "ordem das abas": sessões abertas arrastáveis para reordenar as abas. */
 .cc-item-drag { cursor: grab; }
@@ -914,6 +1032,14 @@
 
 /* Menu ⋮ da barra das abas (SessionMenu.tsx). */
 .cc-smenu { position: relative; display: inline-flex; }
+/* ⋮ no canto fixo (pedido do Danilo, 04/10/2026: trocou de lugar com o botão do Orion — ver
+   ClaudePage.tsx/App.tsx/ui.css .orion-toggle, mesma geometria 36x36 no canto superior direito). */
+/* Mesmo tamanho e mesma distância dos outros 3 botões da barra (<, >, Orion — pedido do Danilo,
+   04/10/2026: tinha uma distância a mais aqui, porque esta caixa era 36x36 (ícone 18px) contra a
+   caixa de 20x20 (ícone 14px + 3px) dos outros três). `top: 8px` centra verticalmente na barra de
+   36px de altura; a reserva de espaço pra esta caixa fica em `.cc-tabs` (ui.css). */
+.cc-smenu-corner { position: fixed; z-index: 25; top: 8px; right: 0; }
+.cc-smenu-corner .cc-icon { padding: 3px; }
 .cc-icon.is-on { color: var(--cc-fg); background: var(--cc-active); border-radius: 5px; }
 .cc-smenu-pop { position: absolute; z-index: 40; top: calc(100% + 8px); right: 0; width: 300px; max-height: 70vh; overflow-y: auto; padding: 6px; background: var(--cc-bg2); border: 1px solid var(--cc-line); border-radius: 10px; box-shadow: 0 12px 32px rgba(0,0,0,.45); animation: cc-smenu-in .12s ease-out; }
 @keyframes cc-smenu-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
@@ -986,3 +1112,53 @@
 .cc-fview-pop button { text-align: left; padding: 6px 8px; border-radius: 6px; color: var(--cc-fg); font-size: 12.5px; }
 .cc-fview-pop button:hover { background: var(--cc-hover); }
 .cc-fview-pop button.is-on::after { content: " ✓"; color: var(--cc-orange); }
+.cc-tool-images { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
+.cc-tool-image { padding: 0; border: 1px solid var(--cc-line); border-radius: 6px; background: var(--cc-bg2); overflow: hidden; cursor: zoom-in; }
+.cc-tool-image img { display: block; max-width: 220px; max-height: 140px; object-fit: contain; }
+.cc-user-text ul, .cc-user-text ol { margin: 2px 0; padding-left: 1.4em; white-space: normal; }
+.cc-user-text li { white-space: pre-wrap; }
+.cc-user-text a { color: #4a9eff; text-decoration: underline; }
+.cc-text-viewer { width: min(900px, 86vw); max-height: 80vh; display: flex; flex-direction: column; background: var(--cc-panel); border: 1px solid var(--cc-line); border-radius: 8px; overflow: hidden; }
+.cc-text-viewer-name { padding: 8px 12px; border-bottom: 1px solid var(--cc-line); color: var(--cc-fg2); font-size: 12px; }
+.cc-text-viewer pre { margin: 0; padding: 12px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-family: var(--cc-mono); font-size: 12px; color: var(--cc-fg); user-select: text; }
+.cc-user-actions { position: absolute; right: 12px; bottom: 8px; display: flex; justify-content: flex-end; gap: 4px; opacity: 0; pointer-events: none; transition: opacity .15s; }
+.cc-user-row:hover .cc-user-actions, .cc-user-actions:focus-within { opacity: 1; pointer-events: auto; }
+@media (hover: none) { .cc-user-actions { position: static; margin-top: 4px; opacity: 1; pointer-events: auto; } }
+.cc-mention { left: 8px; max-width: min(520px, calc(100% - 16px)); }
+.cc-mention .cc-menu-item.is-on { background: var(--cc-hover); }
+.cc-mention .cc-menu-item-desc { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.cc-load-all { display: block; margin: 4px auto 14px; padding: 6px 12px; border: 1px solid var(--cc-line); border-radius: 6px; background: var(--cc-bg2); color: var(--cc-fg2); font-size: 12px; cursor: pointer; }
+.cc-load-all:hover { color: var(--cc-fg); }
+/* Removido content-visibility:auto (13/10/2026): o placeholder de contain-intrinsic-size (400px) ficava
+   sem ser atualizado pro tamanho real em turnos curtos fora da viewport (scroll pula direto pro fim sem
+   nunca medir), sobrando espaço em branco embaixo da mensagem. ponytail: perda de leveza em conversa
+   muito longa, reconsiderar se ficar lento. */
+/* Plano (ExitPlanMode): cartão no dock + diálogo com o plano inteiro */
+.cc-plan-card { padding: 10px 12px; }
+.cc-plan-row { position: relative; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.cc-plan-info { flex: 1 1 200px; min-width: 0; }
+.cc-plan-title { color: var(--cc-fg2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc-plan-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+.cc-plan-open { margin-top: 6px; }
+.cc-plan-dlg { width: min(860px, 100%); max-height: min(88vh, 900px); padding: 0; gap: 0; background: var(--cc-bg2); }
+.cc-plan-top { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; border-bottom: 1px solid var(--cc-line); }
+.cc-plan-body { flex: 1; min-height: 0; overflow: auto; padding: 8px 18px 16px; }
+.cc-plan-foot { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--cc-line); }
+.cc-plan-fb { width: 100%; resize: vertical; padding: 8px; border: 1px solid var(--cc-line); border-radius: 6px; background: var(--cc-bg); color: var(--cc-fg); font: inherit; }
+.cc-plan-foot .cc-plan-btns { justify-content: flex-end; }
+@media (max-width: 800px) {
+  .cc-plan-bg { padding: 0; }
+  .cc-plan-dlg { width: 100%; height: var(--app-h, 100dvh); max-height: none; border-radius: 0; }
+  .cc-plan-foot .cc-plan-btns .cc-btn { flex: 1; min-height: 44px; }
+}
+.cc-plan-btns .cc-btn, .cc-plan-open { width: auto; padding: 6px 12px; text-align: center; }
+.cc-plan-btns .cc-btn.cc-btn-primary { background: var(--claude); color: #fff; font-weight: 600; box-shadow: none; }
+
+/* progresso de subida do anexo (Composer.tsx AttachPill: `progresso`) */
+.cc-attach-bar { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--cc-accent, #7aa2f7); transition: width .2s; pointer-events: none; }
+.cc-attach-pct { font-variant-numeric: tabular-nums; }
+
+/* divisor de compactação de contexto (ConvEvent 'compact') */
+.cc-compact { border-top: 1px dashed var(--cc-border, #333); padding-top: 6px; margin: 8px 0; }
+
+.cc-user-act { width: auto; padding: 0 8px; gap: 4px; font-size: 11px; }

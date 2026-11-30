@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { makePolicyHook, type BackupFn } from './policy.js';
+import type { HookCallback } from '@anthropic-ai/claude-agent-sdk';
 import { makeStopMemoriaHook, novoEstadoTurno, registrarToolUse, sessionStartMemoriaHook, type EstadoTurno } from './memoriaGatilhos.js';
 import { readFile } from 'node:fs/promises';
+import { arquivoDePlano, textoDoPlano } from './planoArquivo.js';
 import type { McpServerConfig, Options, PermissionResult, PermissionUpdate, Query, SDKMessage, SDKUserMessage, SdkPluginConfig, SlashCommand } from '@anthropic-ai/claude-agent-sdk';
+import { dicaMemoria, isolamentoDaSessao, pararScopes, unidadeDaSessao } from './isolamento.js';
 
 /** Evento vivo enviado aos assinantes (SSE) e, quando persistente, gravado no banco. */
 export type LiveEvent =
@@ -40,14 +43,19 @@ export type LiveEvent =
    */
   | { type: 'interrupted'; message: string; duringTool: boolean; partialText: string; partialThinking: string }
   | { type: 'turn_end'; turns: number; ok: boolean }
-  | { type: 'commands'; commands: SlashCommand[] };
+  | { type: 'commands'; commands: SlashCommand[] }
+  | { type: 'suggestion'; suggestion: string };
 
-/** Tokens de entrada/saída do result: soma do modelUsage (todos os modelos do turno), senão o usage
- * agregado. Mesma conta do front (sumModelUsage em web/src/claude/mapper.ts). */
-export function resultTokens(m: { modelUsage?: Record<string, { inputTokens?: number; outputTokens?: number }>; usage?: { input_tokens?: number | null; output_tokens?: number | null } }): { input: number; output: number } {
+/** Tokens do TURNO a partir do result: `usage` (por turno; entrada = input + cache lido + cache criado, a
+ * mesma conta do Dash em server/dash/qualidade.ts). `modelUsage` só como fallback: com o processo quente
+ * (27/11/2026) ele é o ACUMULADO da sessão, e somá-lo a cada result inflava claude_sessions.*_tokens
+ * (uma sessão real: 1,03 M de saída somados por turno em vez dos 28 a 4.513 reais). */
+export type UsageResult = { input_tokens?: number | null; output_tokens?: number | null; cache_read_input_tokens?: number | null; cache_creation_input_tokens?: number | null };
+export function resultTokens(m: { modelUsage?: Record<string, { inputTokens?: number; outputTokens?: number }>; usage?: UsageResult | null }): { input: number; output: number } {
+  const u = m.usage;
+  if (u) return { input: (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), output: u.output_tokens ?? 0 };
   const mu = Object.values(m.modelUsage ?? {});
-  if (mu.length) return { input: mu.reduce((a, e) => a + (e.inputTokens ?? 0), 0), output: mu.reduce((a, e) => a + (e.outputTokens ?? 0), 0) };
-  return { input: m.usage?.input_tokens ?? 0, output: m.usage?.output_tokens ?? 0 };
+  return { input: mu.reduce((a, e) => a + (e.inputTokens ?? 0), 0), output: mu.reduce((a, e) => a + (e.outputTokens ?? 0), 0) };
 }
 
 /** Turno que acabou sem nenhum texto final (só ferramentas): o Orion pede uma vez o fechamento por escrito. */
@@ -105,6 +113,9 @@ function normalizar(prompt: TurnPrompt): { text: string; attachments: Attachment
   return typeof prompt === 'string' ? { text: prompt, attachments: [] } : { text: prompt.text, attachments: prompt.attachments ?? [] };
 }
 
+/** Aviso único por processo quando o isolamento de cgroup não está disponível. */
+let isolamentoAvisado = false;
+
 /** Mensagem do usuário para o SDK: texto (com as notas dos arquivos) e imagens como blocos. */
 async function mensagemUsuario(sessionId: string, text: string, attachments: Attachment[]): Promise<SDKUserMessage> {
   const { blocks, textSuffix } = await attachmentBlocks(attachments);
@@ -139,6 +150,8 @@ export type TurnParams = {
   backupSql?: BackupFn;
   /** Integração por turno (server/integracao/turno.ts): antes do SDK e no fim do turno (ok = terminou sem erro). */
   ganchos?: { antes?: () => Promise<void>; depois?: (ok: boolean) => Promise<void>; publicador?: unknown };
+  /** Piloto Laya (layaHook.ts), montado em routes/claude.ts (precisa de app.pool, que o Runner não tem). Ausente = sem triagem. */
+  layaHook?: HookCallback;
 };
 
 /**
@@ -193,15 +206,93 @@ type Live = {
   entrada: Entrada | null;
   /** Estado do turno para os gatilhos de memória (memoriaGatilhos.ts): textos humanos e se a tool de memória rodou. */
   turno: EstadoTurno | null;
+  /** Último arquivo de plano (~/.claude/plans/*.md) que o Claude escreveu nesta sessão: vai junto no pedido de ExitPlanMode. */
+  planFile?: { file: string; text?: string };
+  /** Estado do processo quente (um query() vivo atendendo vários turnos) — null sem processo. Ver Ciclo/run(). */
+  ciclo: Ciclo | null;
 };
+
+/**
+ * Processo quente (12/11/2026): antes cada mensagem subia um `claude` novo com --resume (2,8 s de
+ * partida, reconexão dos MCPs, releitura do histórico, cache de prompt recriado). Agora o query()
+ * fica vivo depois do result: a próxima mensagem entra pela mesma entrada e o CLI responde na hora.
+ * O processo só fecha quando fica ocioso por `quenteMs` (ORION_PROCESSO_QUENTE_MS, padrão 10 min),
+ * quando passa do teto de ociosos (`maxQuentes`, ORION_PROCESSOS_QUENTES_MAX, padrão 4 — fecha o
+ * mais antigo), no Parar, ou no restart do serviço. Com quenteMs <= 0 volta ao comportamento antigo
+ * (processo por turno) — é assim que os testes antigos de runner.test.ts rodam.
+ * Um Ciclo = um processo; os campos de turno são zerados a cada turno (iniciarTurnoQuente).
+ */
+type Ciclo = {
+  p: TurnParams;
+  text: string;
+  /** Objeto ÚNICO por processo (os hooks do SDK o capturam por closure): zerado com Object.assign a cada turno. */
+  turno: EstadoTurno;
+  emTurno: boolean;
+  ok: boolean; turns: number; tokens?: { input: number; output: number }; semTexto: boolean; sucesso: boolean;
+  /** Fim anormal do turno (catch de run()): 'interrupted' vira status idle, 'error' vira status error. */
+  fim: null | { tipo: 'interrupted' | 'error'; msg: string };
+  partialText: string; partialThinking: string;
+  tarefasFundo: number;
+  quenteTimer: NodeJS.Timeout | null;
+  rearmarWatchdog: () => void;
+  pararWatchdog: () => void;
+  /** O que o processo tem aplicado agora (opções do 1º turno + setters ao vivo): turno novo com valor diferente chama o control method. */
+  aplicado: { permissionMode: TurnParams['permissionMode']; model?: string; effort?: TurnParams['effort']; outputStyle?: string };
+};
+
+/**
+ * Semáforo simples: trava a quantidade de turnos (processos `claude` filhos) rodando ao mesmo tempo.
+ * Sem isso, N sessões mandando mensagem junto sobem N processos de ~400 MB + MCPs cada, de uma vez
+ * (achado da investigação de 12/11/2026: 9 GB de RSS, swap cheio, painel travando pra todo mundo).
+ * O excedente só espera a vez — nenhum turno é recusado, só atrasado.
+ */
+class Semaforo {
+  private emUso = 0;
+  private fila: (() => void)[] = [];
+  constructor(private limite: number) {}
+  async pegar(): Promise<void> {
+    if (this.emUso < this.limite) { this.emUso++; return; }
+    await new Promise<void>((r) => this.fila.push(r));
+    this.emUso++;
+  }
+  soltar(): void {
+    this.emUso--;
+    this.fila.shift()?.();
+  }
+}
+
+/**
+ * Sem nenhum evento do SDK por este tempo, o turno está travado (achado de 12/11/2026: subagente em
+ * background que nunca termina, ou qualquer outro jeito do CLI emperrar, segurava a sessão em
+ * 'running' pra sempre — só o botão Parar resolvia). Generoso de propósito: uma ferramenta única bem
+ * lenta (build, clone grande) não emite mensagem nenhuma enquanto roda, então o valor não pode ser
+ * curto a ponto de interromper trabalho real em andamento.
+ */
+const TURNO_OCIOSO_MS_PADRAO = 45 * 60_000;
 
 export class Runner {
   private live = new Map<string, Live>();
-  constructor(private deps: { queryFn: QueryFn; store: Store; permissionTimeoutMs?: number; log?: (msg: string) => void }) {}
+  private globais = new Set<(sessionId: string, e: LiveEvent) => void>();
+  private semaforo: Semaforo;
+  private turnoOciosoMs: number;
+  private quenteMs: number;
+  private maxQuentes: number;
+  /** Processos quentes OCIOSOS (sem turno), por sessão: pra fechar o mais antigo quando passa do teto. */
+  private quentes = new Map<string, { desde: number; fechar: () => void }>();
+  constructor(private deps: { queryFn: QueryFn; store: Store; permissionTimeoutMs?: number; log?: (msg: string) => void; maxTurnosConcorrentes?: number; turnoOciosoMs?: number; quenteMs?: number; maxQuentes?: number; /** Parar/watchdog: derruba o scope da sessão (filhos órfãos do claude). Injetável nos testes. */ pararScope?: (sessionId: string, env: Record<string, string>) => void }) {
+    this.semaforo = new Semaforo(deps.maxTurnosConcorrentes ?? 3);
+    this.turnoOciosoMs = deps.turnoOciosoMs ?? TURNO_OCIOSO_MS_PADRAO;
+    const envNum = (k: string, dflt: number) => { const v = Number(process.env[k]); return Number.isFinite(v) && process.env[k] !== undefined ? v : dflt; };
+    this.quenteMs = deps.quenteMs ?? envNum('ORION_PROCESSO_QUENTE_MS', 10 * 60_000);
+    this.maxQuentes = deps.maxQuentes ?? envNum('ORION_PROCESSOS_QUENTES_MAX', 4);
+  }
+
+  /** Quantos processos quentes ociosos existem agora (observabilidade/testes). */
+  quentesOciosos(): number { return this.quentes.size; }
 
   private get(id: string): Live {
     let l = this.live.get(id);
-    if (!l) { l = { status: 'idle', abort: null, subscribers: new Set(), pending: new Map(), queue: [], stderr: [], commands: [], stopHadPendingTool: false, query: null, entrada: null, turno: null }; this.live.set(id, l); }
+    if (!l) { l = { status: 'idle', abort: null, subscribers: new Set(), pending: new Map(), queue: [], stderr: [], commands: [], stopHadPendingTool: false, query: null, entrada: null, turno: null, ciclo: null }; this.live.set(id, l); }
     return l;
   }
 
@@ -211,6 +302,10 @@ export class Runner {
   }
   /** Comandos de barra reais da sessão, do último `Query.supportedCommands()` (ou push `commands_changed`) que chegou — [] antes do primeiro turno rodar neste processo. */
   commandsFor(id: string): SlashCommand[] { return this.live.get(id)?.commands ?? []; }
+  /** Sessões com estado em memória neste processo: hello do stream global do orion-runner (plano B1, T3). */
+  vivas(): { id: string; status: SessionStatus; pending: { id: string; toolName: string }[] }[] {
+    return [...this.live.keys()].map(id => ({ id, status: this.status(id), pending: this.pendingPermissions(id) }));
+  }
 
   /**
    * Troca o modo de permissão AO VIVO, sem esperar a próxima mensagem — bug real reportado pelo
@@ -305,8 +400,15 @@ export class Runner {
     return () => { l.subscribers.delete(fn); };
   }
 
+  /** Assinante de TODAS as sessões (stream global do orion-runner, plano B1 T3). */
+  assinarTudo(fn: (sessionId: string, e: LiveEvent) => void): () => void {
+    this.globais.add(fn);
+    return () => { this.globais.delete(fn); };
+  }
+
   private emit(id: string, e: LiveEvent) {
     for (const fn of this.get(id).subscribers) { try { fn(e); } catch { /* assinante morto */ } }
+    for (const fn of this.globais) { try { fn(id, e); } catch { /* assinante morto */ } }
   }
 
   private async setStatus(id: string, status: SessionStatus, extra?: Parameters<Store['updateSession']>[1]) {
@@ -322,16 +424,64 @@ export class Runner {
    */
   startTurn(p: TurnParams): void {
     const l = this.get(p.sessionId);
-    if (l.status === 'running' || l.status === 'waiting') {
+    if (l.status === 'running' || l.status === 'waiting' || l.ciclo?.emTurno) {
       if (l.entrada && !l.entrada.fechado) {
         const { text, attachments } = normalizar(p.prompt);
         l.turno?.textos.push(text);
-        void this.ecoUsuario(p.sessionId, text, attachments);
+        void this.ecoUsuario(p.sessionId, text, attachments).catch((e) => this.deps.log?.(`sessão ${p.sessionId}: eco da mensagem falhou: ${e instanceof Error ? e.message : e}`));
         l.entrada.push(mensagemUsuario(p.sessionId, text, attachments).catch(() => mensagemUsuario(p.sessionId, `${text}\n\n[anexo não pôde ser lido]`, [])));
       } else l.queue.push(p);
       return;
     }
+    // Processo quente ocioso (Query viva, entrada aberta): o turno entra nele, sem subir outro claude.
+    if (l.ciclo && l.entrada && !l.entrada.fechado && l.query) { void this.iniciarTurnoQuente(l, p); return; }
     void this.run(p);
+  }
+
+  /** Começa um turno num processo quente ocioso: mesma sequência de run() (status, eco, semáforo, gancho) e a mensagem vai pela entrada viva. */
+  private async iniciarTurnoQuente(l: Live, p: TurnParams): Promise<void> {
+    const c = l.ciclo!; const id = p.sessionId;
+    const { text, attachments } = normalizar(p.prompt);
+    // Sem este catch uma falha aqui (ex.: banco) era rejeição não tratada e derrubava o painel inteiro (27/11/2026).
+    let pegou = false;
+    try {
+      await this.iniciarTurnoQuente2(l, p, c, id, text, attachments, () => { pegou = true; });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      this.deps.log?.(`sessão ${id}: início do turno quente falhou: ${msg}`);
+      if (pegou) this.semaforo.soltar();
+      c.emTurno = false;
+      await this.deps.store.appendEvent(id, 'error', { message: msg }).catch(() => {});
+      await this.setStatus(id, 'error', { lastError: msg }).catch(() => {});
+    }
+  }
+
+  private async iniciarTurnoQuente2(l: Live, p: TurnParams, c: Ciclo, id: string, text: string, attachments: Attachment[], pegou: () => void): Promise<void> {
+    c.emTurno = true; c.p = p; c.text = text;
+    Object.assign(c.turno, novoEstadoTurno(text));
+    c.ok = false; c.turns = 0; c.tokens = undefined; c.semTexto = false; c.sucesso = false; c.fim = null;
+    c.partialText = ''; c.partialThinking = '';
+    if (c.quenteTimer) { clearTimeout(c.quenteTimer); c.quenteTimer = null; }
+    this.quentes.delete(id);
+    await this.setStatus(id, 'running', { lastError: null });
+    await this.ecoUsuario(id, text, attachments);
+    await this.semaforo.pegar(); pegou();
+    // Opções que mudam por turno e têm control method: aplica ao vivo quando o valor difere do que o processo tem.
+    if (p.permissionMode !== c.aplicado.permissionMode && await this.setPermissionModeLive(id, p.permissionMode)) c.aplicado.permissionMode = p.permissionMode;
+    if (p.model !== c.aplicado.model && await this.setModelLive(id, p.model)) c.aplicado.model = p.model;
+    if (p.effort !== c.aplicado.effort && await this.setEffortLive(id, p.effort)) c.aplicado.effort = p.effort;
+    if (p.outputStyle !== c.aplicado.outputStyle && await this.setOutputStyleLive(id, p.outputStyle ?? null)) c.aplicado.outputStyle = p.outputStyle;
+    if (p.ganchos?.antes) await p.ganchos.antes().catch((e) => this.deps.log?.(`sessão ${id}: gancho antes falhou: ${e instanceof Error ? e.message : e}`));
+    c.rearmarWatchdog();
+    l.entrada!.push(mensagemUsuario(id, text, attachments).catch(() => mensagemUsuario(id, `${text}\n\n[anexo não pôde ser lido]`, [])));
+  }
+
+  /** Fecha os processos quentes ociosos além do teto, do mais antigo pro mais novo. */
+  private aposentarExcedentes(): void {
+    while (this.quentes.size > this.maxQuentes) {
+      const [id, q] = [...this.quentes.entries()].sort((a, b) => a[1].desde - b[1].desde)[0];
+      this.quentes.delete(id); q.fechar();
+    }
   }
 
   /** Persiste e mostra a mensagem do usuário na hora em que ela chega. */
@@ -355,6 +505,8 @@ export class Runner {
     // uso de ferramenta" (ver LiveEvent 'interrupted').
     l.stopHadPendingTool = l.pending.size > 0;
     for (const [pid, p] of l.pending) { clearTimeout(p.timer); p.resolve({ behavior: 'deny', message: 'Sessão interrompida pelo usuário', interrupt: true }); l.pending.delete(pid); this.emit(id, { type: 'permission_resolved', id: pid, decision: 'deny' }); }
+    // Processo quente ocioso: só fecha (sem turno não há o que marcar como interrompido).
+    if (l.ciclo && !l.ciclo.emTurno) { this.quentes.delete(id); l.entrada?.fechar(); }
     l.abort?.abort();
   }
 
@@ -387,7 +539,12 @@ export class Runner {
     await this.setStatus(id, 'running', { lastError: null });
     await this.ecoUsuario(id, text, attachments);
 
-    const canUseTool: Options['canUseTool'] = (toolName, input, opts) => new Promise<PermissionResult>((resolve) => {
+    const canUseTool: Options['canUseTool'] = async (toolName, inputSdk, opts) => {
+      // ExitPlanMode chega sem o plano (o CLI lê do arquivo): anexa o texto para a tela mostrar.
+      const input = toolName === 'ExitPlanMode' && typeof inputSdk.plan !== 'string'
+        ? { ...inputSdk, ...(await textoDoPlano(l.planFile)) }
+        : inputSdk;
+      return new Promise<PermissionResult>((resolve) => {
       const pid = randomUUID();
       const timer = setTimeout(() => {
         l.pending.delete(pid);
@@ -397,7 +554,16 @@ export class Runner {
         this.emit(id, { type: 'permission_resolved', id: pid, decision: 'timeout' });
         if (l.pending.size === 0) void this.setStatus(id, 'running');
       }, this.deps.permissionTimeoutMs ?? 30 * 60_000);
-      opts.signal.addEventListener('abort', () => { clearTimeout(timer); l.pending.delete(pid); });
+      // O SDK abortou o pedido (turno cancelado, ferramenta abandonada): sai como 'deny' no painel também, igual ao
+      // stop(); senão o espelho do MotorSocket (que só limpa no turn_end) e a tela ficavam com pendência fantasma.
+      // Depois de stop()/decide()/timeout o pid já saiu de l.pending e nada é emitido de novo.
+      opts.signal.addEventListener('abort', () => {
+        clearTimeout(timer);
+        if (!l.pending.delete(pid)) return;
+        void this.deps.store.decideApproval(pid, 'deny', null);
+        void this.deps.store.appendEvent(id, 'permission_resolved', { id: pid, decision: 'deny' });
+        this.emit(id, { type: 'permission_resolved', id: pid, decision: 'deny' });
+      });
       // opts.toolUseID: id real do SDK pro tool_use (ver comentário de LiveEvent 'permission_request'
       // acima) — repassado pro evento persistido/ao vivo pra o mapper poder ligar o bloco de
       // ferramenta ao pedido de permissão que é dele de verdade, em vez de duas coisas soltas na tela.
@@ -406,7 +572,8 @@ export class Runner {
       void this.deps.store.appendEvent(id, 'permission_request', { id: pid, toolName, input, toolUseId: opts.toolUseID });
       void this.setStatus(id, 'waiting');
       this.emit(id, { type: 'permission_request', id: pid, toolName, input, hasSuggestions: !!opts.suggestions?.length, toolUseId: opts.toolUseID });
-    });
+      });
+    };
 
     // Pedido de confirmação de um MCP (ex.: o GitHub pede o nome do repositório antes de apagar):
     // vira o mesmo cartão de aprovação, com toolName 'Elicitation'. Sem isto o SDK recusava sozinho.
@@ -429,6 +596,8 @@ export class Runner {
 
     const turno = novoEstadoTurno(text);
     l.turno = turno;
+    const iso = isolamentoDaSessao(id, p.env);
+    if (iso && 'erro' in iso && !isolamentoAvisado) { isolamentoAvisado = true; this.deps.log?.(`sessões rodando dentro do cgroup do painel: ${iso.erro}`); }
     const options: Options = {
       cwd: p.cwd,
       permissionMode: p.permissionMode,
@@ -440,9 +609,12 @@ export class Runner {
         PreToolUse: [{ hooks: [makePolicyHook(p.backupSql, this.deps.store.rootLiberado ? () => this.deps.store.rootLiberado!(id) : undefined, !!p.ganchos?.publicador)] }],
         Stop: [{ hooks: [makeStopMemoriaHook(turno)] }],
         SessionStart: [{ matcher: 'compact', hooks: [sessionStartMemoriaHook] }],
+        ...(p.layaHook ? { UserPromptSubmit: [{ hooks: [p.layaHook] }] } : {}),
       },
       abortController: abort,
       includePartialMessages: true,
+      // Próximo prompt previsto (chega depois do result): vira placeholder do compositor, aceito com Tab.
+      promptSuggestions: true,
       settingSources: ['user', 'project'],
       systemPrompt: { type: 'preset', preset: 'claude_code', append: p.systemAppend },
       // Sem orçamento por padrão; quando configurado é em tokens, nunca em US$ (pedido do Danilo, 30/09/2026).
@@ -451,49 +623,55 @@ export class Runner {
       ...(p.isNew ? { sessionId: id } : { resume: id }),
       ...(p.model ? { model: p.model } : {}),
       ...(p.effort ? { effort: p.effort } : {}),
-      ...(p.env ? { env: p.env } : {}),
+      // Processo claude num scope próprio do systemd --user, fora do cgroup do painel (ver isolamento.ts).
+      ...(iso && 'env' in iso ? iso : p.env ? { env: p.env } : {}),
       ...(p.mcpServers ? { mcpServers: p.mcpServers } : {}),
       ...(p.plugins?.length ? { plugins: p.plugins } : {}),
       ...(p.disallowedTools?.length ? { disallowedTools: p.disallowedTools } : {}),
       ...(p.outputStyle ? { settings: { outputStyle: p.outputStyle } } : {}),
     };
 
-    let ok = false, turns = 0, tokens: { input: number; output: number } | undefined;
-    // Acumula o texto/thinking parcial do streaming (deltas de 'stream_event') pra poder persistir
-    // no evento 'interrupted' se o turno for abortado no meio de uma resposta ainda incompleta — sem
-    // isso, esse texto se perde pra sempre ao recarregar a página: mensagens parciais nunca são
-    // gravadas em claude_events (só a mensagem completa seria, e ela nunca chega quando o turno é
-    // interrompido). Mesma lógica de reset/acúmulo do lado cliente (ver applyLive/pushMessage em
-    // web/src/claude/live.ts), reimplementada aqui porque o servidor não vê os eventos que ele mesmo
-    // emite.
-    let partialText = '', partialThinking = '';
-    let sucesso = false, semTexto = false;
-    // Subagentes em background (tool Task com run_in_background) ainda vivos, pelo push
-    // `background_tasks_changed` do CLI. Enquanto houver um, a entrada NÃO fecha no result: fechar
-    // faz o CLI recusar toda ferramenta deles ("The user doesn't want to take this action right
-    // now") e o relatório se perde (visto em 30/09 na Andrômeda e em 01/10 na sessão de memória).
-    let tarefasFundo = 0;
+    let watchdogDisparado = false;
+    let watchdogTimer: NodeJS.Timeout | null = null;
+    const c: Ciclo = {
+      p, text, turno, emTurno: true, ok: false, turns: 0, tokens: undefined, semTexto: false, sucesso: false, fim: null,
+      partialText: '', partialThinking: '', tarefasFundo: 0, quenteTimer: null,
+      rearmarWatchdog: () => {
+        if (watchdogTimer) clearTimeout(watchdogTimer);
+        watchdogTimer = setTimeout(() => { watchdogDisparado = true; abort.abort(); }, this.turnoOciosoMs);
+      },
+      pararWatchdog: () => { if (watchdogTimer) clearTimeout(watchdogTimer); watchdogTimer = null; },
+      aplicado: { permissionMode: p.permissionMode, model: p.model, effort: p.effort, outputStyle: p.outputStyle },
+    };
+    l.ciclo = c;
+    // Trava a quantidade de turnos rodando ao mesmo tempo nesta instância; o excedente espera aqui
+    // mesmo, antes de subir o processo (ver classe Semaforo acima).
+    await this.semaforo.pegar();
+    let entrada: Entrada | null = null;
+    let q: Query | AsyncIterable<SDKMessage> | null = null;
     try {
       // Gancho de início (integração por turno: traz a base para a worktree). Erro só vira log.
       if (p.ganchos?.antes) await p.ganchos.antes().catch((e) => this.deps.log?.(`sessão ${id}: gancho antes falhou: ${e instanceof Error ? e.message : e}`));
-      const entrada = canal<SDKUserMessage>();
+      entrada = canal<SDKUserMessage>();
       entrada.push(Promise.resolve(await mensagemUsuario(id, text, attachments)));
       l.entrada = entrada;
-      const q = this.deps.queryFn({ prompt: entrada, options });
+      q = this.deps.queryFn({ prompt: entrada, options });
       // Guardada em l.query (não só na variável local `q`) pra que setPermissionModeLive/setModelLive/
       // setEffortLive — chamados por uma rota HTTP a qualquer momento, fora deste for-await — consigam
-      // achar a Query certa enquanto o turno está rodando. Limpa no finally, junto de l.abort.
+      // achar a Query certa enquanto o processo está vivo. Limpa no finally, junto de l.abort.
       l.query = q as unknown as Query;
+      c.rearmarWatchdog();
       for await (const m of q as AsyncIterable<SDKMessage>) {
+        if (c.emTurno) c.rearmarWatchdog();
         if (m.type === 'stream_event') {
           const se = (m.event ?? {}) as { type?: string; content_block?: { type?: string }; delta?: { type?: string; text?: string; thinking?: string } };
-          if (se.type === 'message_start') { partialText = ''; partialThinking = ''; }
+          if (se.type === 'message_start') { c.partialText = ''; c.partialThinking = ''; }
           else if (se.type === 'content_block_start') {
-            if (se.content_block?.type === 'text') partialText = '';
-            else if (se.content_block?.type === 'thinking') partialThinking = '';
+            if (se.content_block?.type === 'text') c.partialText = '';
+            else if (se.content_block?.type === 'thinking') c.partialThinking = '';
           } else if (se.type === 'content_block_delta') {
-            if (se.delta?.type === 'text_delta') partialText += se.delta.text ?? '';
-            else if (se.delta?.type === 'thinking_delta') partialThinking += se.delta.thinking ?? '';
+            if (se.delta?.type === 'text_delta') c.partialText += se.delta.text ?? '';
+            else if (se.delta?.type === 'thinking_delta') c.partialThinking += se.delta.thinking ?? '';
           }
           this.emit(id, { type: 'partial', event: m.event });
           continue;
@@ -519,63 +697,122 @@ export class Runner {
         }
         if (m.type === 'system' && (m as { subtype?: string }).subtype === 'background_tasks_changed') {
           const tasks = (m as { tasks?: unknown }).tasks;
-          tarefasFundo = Array.isArray(tasks) ? tasks.length : 0;
+          c.tarefasFundo = Array.isArray(tasks) ? tasks.length : 0;
         }
-        if (m.type === 'assistant') registrarToolUse(turno, (m as { message?: { content?: unknown } }).message?.content);
+        if ((m as { type: string }).type === 'prompt_suggestion') {
+          const suggestion = String((m as { suggestion?: unknown }).suggestion ?? '').trim();
+          if (suggestion) {
+            await this.deps.store.appendEvent(id, 'prompt_suggestion', { suggestion });
+            this.emit(id, { type: 'suggestion', suggestion });
+          }
+          continue;
+        }
+        if (m.type === 'assistant') {
+          const content = (m as { message?: { content?: unknown } }).message?.content;
+          registrarToolUse(c.turno, content);
+          l.planFile = arquivoDePlano(content) ?? l.planFile;
+        }
         await this.deps.store.appendEvent(id, m.type, m);
         this.emit(id, { type: 'message', message: m });
         // Mensagem completa: mesmo reset que o lado cliente faz em pushMessage() ao ver 'assistant'/
         // 'result' — o que estava acumulado em partialText/partialThinking já virou (ou vai virar)
         // conteúdo definitivo dessa mensagem, não sobra parcial órfão pro próximo bloco.
-        if (m.type === 'assistant' || m.type === 'result') { partialText = ''; partialThinking = ''; }
+        if (m.type === 'assistant' || m.type === 'result') { c.partialText = ''; c.partialThinking = ''; }
         if (m.type === 'result') {
-          ok = !m.is_error; semTexto = ok && typeof (m as { result?: unknown }).result === 'string' && !(m as { result: string }).result.trim();
+          c.ok = !m.is_error; c.semTexto = c.ok && typeof (m as { result?: unknown }).result === 'string' && !(m as { result: string }).result.trim();
           // Mensagem que entrou no bolo depois da última rodada vira mais um result no mesmo query(): soma.
-          const t = resultTokens(m); tokens = { input: (tokens?.input ?? 0) + t.input, output: (tokens?.output ?? 0) + t.output }; turns += m.num_turns ?? 0;
+          const t = resultTokens(m); c.tokens = { input: (c.tokens?.input ?? 0) + t.input, output: (c.tokens?.output ?? 0) + t.output }; c.turns += m.num_turns ?? 0;
           if (m.is_error) l.stderr.push(m.subtype);
-          // Nada mais na fila do CLI e nenhum subagente em background: fecha a entrada e o query()
-          // termina. O que já foi empurrado e o CLI ainda não viu sai mesmo assim (o canal entrega o
-          // resto antes de acabar) e gera outro result. Com subagente vivo, a entrada fica aberta: o
-          // CLI abre sozinho o turno da notificação quando ele termina e manda outro result, que
-          // chega aqui com `background_tasks_changed` já em zero e fecha.
+          // Nada mais na fila do CLI e nenhum subagente em background: o turno acabou. Com processo
+          // quente a entrada fica aberta esperando a próxima mensagem (ou o timer de ocioso); sem
+          // (quenteMs <= 0) fecha a entrada e o query() termina, como sempre foi. Com subagente vivo, a
+          // entrada fica aberta: o CLI abre sozinho o turno da notificação quando ele termina e manda
+          // outro result, que chega aqui com `background_tasks_changed` já em zero.
           // ponytail: subagente que nunca termina deixa a sessão em 'running' até o Stop do usuário.
           const temFila = (m as { queued_turn_count?: number }).queued_turn_count! > 0;
-          if (!temFila && tarefasFundo === 0) entrada.fechar();
-          else if (!temFila) this.deps.log?.(`sessão ${id}: result com ${tarefasFundo} subagente(s) em background; entrada segue aberta`);
+          if (!temFila && c.tarefasFundo === 0) await this.fecharTurno(id, l, entrada, c);
+          else if (!temFila) this.deps.log?.(`sessão ${id}: result com ${c.tarefasFundo} subagente(s) em background; entrada segue aberta`);
         }
       }
-      await this.setStatus(id, ok ? 'idle' : 'error', { tokens, turns, lastError: ok ? null : (l.stderr.slice(-3).join('\n') || 'erro') });
-      this.emit(id, { type: 'turn_end', turns, ok });
-      sucesso = ok;
     } catch (e: any) {
-      const interrupted = abort.signal.aborted;
-      const msg = interrupted ? 'Interrompido pelo usuário' : `${e?.message ?? e}\n${l.stderr.slice(-5).join('\n')}`.trim();
-      this.deps.log?.(`sessão ${id}: ${msg}`);
-      if (interrupted) {
-        // Stop manual do usuário: evento e persistência PRÓPRIOS ('interrupted'), nunca 'error' — ver
-        // LiveEvent.interrupted e PARIDADE.md ("Mensagem interrompida", corrigido 28/09/2026). Carrega
-        // o texto parcial já gerado (senão ele se perde ao recarregar) e se havia ferramenta pendente.
-        const duringTool = l.stopHadPendingTool; l.stopHadPendingTool = false;
-        await this.deps.store.appendEvent(id, 'interrupted', { message: msg, duringTool, partialText, partialThinking });
-        this.emit(id, { type: 'interrupted', message: msg, duringTool, partialText, partialThinking });
-      } else {
-        await this.deps.store.appendEvent(id, 'error', { message: msg });
-        this.emit(id, { type: 'error', message: msg });
+      if (c.emTurno) {
+        const interrupted = abort.signal.aborted;
+        const msg = interrupted
+          ? (watchdogDisparado ? `Turno sem nenhuma atividade por ${Math.round(this.turnoOciosoMs / 60_000)} min; interrompido automaticamente` : 'Interrompido pelo usuário')
+          : dicaMemoria(`${e?.message ?? e}\n${l.stderr.slice(-5).join('\n')}`.trim());
+        this.deps.log?.(`sessão ${id}: ${msg}`);
+        if (interrupted) {
+          // Stop manual do usuário: evento e persistência PRÓPRIOS ('interrupted'), nunca 'error' — ver
+          // LiveEvent.interrupted e PARIDADE.md ("Mensagem interrompida", corrigido 28/09/2026). Carrega
+          // o texto parcial já gerado (senão ele se perde ao recarregar) e se havia ferramenta pendente.
+          const duringTool = l.stopHadPendingTool; l.stopHadPendingTool = false;
+          await this.deps.store.appendEvent(id, 'interrupted', { message: msg, duringTool, partialText: c.partialText, partialThinking: c.partialThinking });
+          this.emit(id, { type: 'interrupted', message: msg, duringTool, partialText: c.partialText, partialThinking: c.partialThinking });
+        } else {
+          await this.deps.store.appendEvent(id, 'error', { message: msg });
+          this.emit(id, { type: 'error', message: msg });
+        }
+        c.fim = { tipo: interrupted ? 'interrupted' : 'error', msg };
+      } else if (!abort.signal.aborted) {
+        this.deps.log?.(`sessão ${id}: processo quente caiu ocioso: ${e?.message ?? e}`);
       }
-      await this.setStatus(id, interrupted ? 'idle' : 'error', { lastError: msg });
-      this.emit(id, { type: 'turn_end', turns, ok: false });
     } finally {
-      l.abort = null;
-      l.query = null;
-      l.turno = null;
-      l.entrada?.fechar(); l.entrada = null;
-      for (const [pid, pend] of l.pending) { clearTimeout(pend.timer); l.pending.delete(pid); }
-      // Gancho de fim (commit e fila de integração): roda também em turno interrompido ou com erro,
-      // e antes do próximo turno da fila, para não disputar o git da mesma worktree.
-      if (p.ganchos?.depois) await p.ganchos.depois(sucesso).catch((e) => this.deps.log?.(`sessão ${id}: gancho depois falhou: ${e instanceof Error ? e.message : e}`));
-      const next = l.queue.shift();
-      if (next) void this.run({ ...next, isNew: false });
-      else if (sucesso && semTexto && !text.includes(CUTUCAO)) void this.run({ ...p, isNew: false, prompt: `[Orion] ${CUTUCAO}` });
+      // Processo acabou com turno aberto (CLI terminou sem result, erro, Parar): fecha o turno aqui.
+      if (c.emTurno) await this.encerrarTurno(id, l, c);
+      // SÓ no caminho abortado (Parar ou watchdog): o TERM do SDK mata o claude, mas um filho dele (ex.
+      // build) ficava vivo no scope; parar o scope por glob mata e coleta tudo. No fim normal nunca:
+      // um `npm run dev` em background pedido pelo usuário morreria. ponytail: o glob pega qualquer
+      // scope da sessão; um turno novo da mesma sessão nos ~50 ms do systemctl cairia junto.
+      if (abort.signal.aborted && iso && 'env' in iso) (this.deps.pararScope ?? ((sid, env) => void pararScopes(`${unidadeDaSessao(sid)}-*`, env, this.deps.log)))(id, iso.env);
+      c.pararWatchdog();
+      if (c.quenteTimer) clearTimeout(c.quenteTimer);
+      this.quentes.delete(id);
+      // close() libera os MCPs em processo e os callbacks da Query mais cedo (sdk.d.ts); o processo
+      // `claude` em si e seus filhos stdio o próprio SDK encerra ao drenar o generator — o reaper
+      // (orion-prisma-reaper.timer) cobre o que ainda assim fica órfão.
+      if (q && typeof (q as unknown as { close?: () => void }).close === 'function') {
+        try { (q as unknown as { close: () => void }).close(); } catch { /* já fechada */ }
+      }
+      // Só limpa o que é DESTE processo: um turno novo pode já ter subido outro (entrada fechada pelo
+      // timer de ocioso e mensagem chegando no mesmo instante).
+      if (l.query === (q as unknown as Query)) { l.query = null; l.abort = null; l.turno = null; l.ciclo = null; }
+      if (l.entrada === entrada) { entrada?.fechar(); l.entrada = null; }
+      if (!l.ciclo) {
+        const next = l.queue.shift();
+        if (next) void this.run({ ...next, isNew: false });
+        else if (c.sucesso && c.semTexto && !c.text.includes(CUTUCAO)) void this.run({ ...c.p, isNew: false, prompt: `[Orion] ${CUTUCAO}` });
+      }
     }
+  }
+
+  /** Fim de um turno (result final): status, turn_end, semáforo, pendências e gancho de fim. Uma vez por turno. */
+  private async encerrarTurno(id: string, l: Live, c: Ciclo): Promise<void> {
+    c.emTurno = false;
+    c.pararWatchdog();
+    const ok = c.fim ? false : c.ok;
+    const status: SessionStatus = c.fim ? (c.fim.tipo === 'interrupted' ? 'idle' : 'error') : (ok ? 'idle' : 'error');
+    const lastError = c.fim ? c.fim.msg : (ok ? null : (l.stderr.slice(-3).join('\n') || 'erro'));
+    await this.setStatus(id, status, { tokens: c.tokens, turns: c.turns, lastError });
+    this.emit(id, { type: 'turn_end', turns: c.turns, ok });
+    c.sucesso = ok;
+    this.semaforo.soltar();
+    for (const [pid, pend] of l.pending) { clearTimeout(pend.timer); l.pending.delete(pid); }
+    // Gancho de fim (commit e fila de integração): roda também em turno interrompido ou com erro,
+    // e antes do próximo turno, para não disputar o git da mesma worktree.
+    if (c.p.ganchos?.depois) await c.p.ganchos.depois(c.sucesso).catch((e) => this.deps.log?.(`sessão ${id}: gancho depois falhou: ${e instanceof Error ? e.message : e}`));
+  }
+
+  /** Result final de um turno: encerra e decide o que o processo faz — próximo da fila, cutucão, ficar quente ou fechar. */
+  private async fecharTurno(id: string, l: Live, entrada: Entrada, c: Ciclo): Promise<void> {
+    await this.encerrarTurno(id, l, c);
+    if (this.quenteMs <= 0) { entrada.fechar(); return; } // modo antigo: processo por turno (o finally cuida da fila/cutucão)
+    const next = l.queue.shift();
+    if (next) { void this.iniciarTurnoQuente(l, next); return; }
+    if (c.sucesso && c.semTexto && !c.text.includes(CUTUCAO)) { void this.iniciarTurnoQuente(l, { ...c.p, isNew: false, prompt: `[Orion] ${CUTUCAO}` }); return; }
+    // Ocioso e quente: fecha sozinho depois de quenteMs, ou antes se passar do teto de ociosos.
+    const fechar = () => { if (c.quenteTimer) clearTimeout(c.quenteTimer); c.quenteTimer = null; if (!c.emTurno) entrada.fechar(); };
+    c.quenteTimer = setTimeout(() => { this.quentes.delete(id); fechar(); }, this.quenteMs);
+    this.quentes.set(id, { desde: Date.now(), fechar });
+    this.aposentarExcedentes();
   }
 }

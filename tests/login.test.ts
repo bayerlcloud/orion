@@ -1,10 +1,15 @@
 import { describe, it, expect } from 'vitest';
-import { extractAuthUrl, extractToken, stripAnsi, wantsCode, looksLikeError } from '../server/claude/loginParse';
+import { extractAuthUrl, extractToken, stripAnsi, wantsCode, looksLikeError, looksLikeAuthCode } from '../server/claude/loginParse';
 import { LoginFlow } from '../server/claude/login';
 
 const SAIDA = '\x1b[?25l\x1b[2K Browser didn\'t open? Use the url below to sign in (c to copy)\n\x1b[36mhttps://claude.com/cai/oauth/authorize?code=true&client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Ainference&code_challenge=J2Iv_KEbBFe0kG6vUTck8&code_challenge_method=S256&state=v5GW7aT\x1b[0m\r\n\nPaste code here if prompted > \x1b[?25h';
 
 describe('parse do setup-token', () => {
+  it('reconhece o código da página de autorização e recusa e-mail ou token', () => {
+    expect(looksLikeAuthCode('FE32VId8qEPfZ8LQxFZZru5VmHolpsuvBTk5vN0yjSGJKgdb#2HUXzqOcXGQZZNajQjhwyNpY3g_3NT9tzI59Aycg9MQ')).toBe(true);
+    expect(looksLikeAuthCode('danilo@bayerlstudio.com.br')).toBe(false);
+    expect(looksLikeAuthCode('sk-ant-oat01-abcdefghijklmnopqrstuvwxyz')).toBe(false);
+  });
   it('tira códigos ANSI', () => { expect(stripAnsi('\x1b[36mabc\x1b[0m\r\n')).toBe('abc\n'); });
   it('acha a URL de autorização inteira', () => {
     const u = extractAuthUrl(SAIDA)!;
@@ -41,6 +46,15 @@ describe('LoginFlow com um comando falso', { timeout: 30000 }, () => {
     await enquanto(() => f.state !== 'done' && f.state !== 'error');
     expect(f.state).toBe('done'); expect(saved).toEqual([tok]);
     expect(f.snapshot().output_tail).not.toContain('\x1b');
+  });
+  it('link que chega enquanto a leitura anterior ainda roda não se perde', async () => {
+    const f = new LoginFlow({ onToken: async () => {}, readCredentialsFallback: async () => null,
+      command: `printf 'Opening browser to sign in\\xe2\\x80\\xa6\\n'; printf 'If the browser didn\\x27t open, visit: https://claude.com/cai/oauth/authorize?code=true&state=1\\nPaste code here if prompted > '; sleep 5`, timeoutMs: 15000 });
+    f.start();
+    for (let i = 0; i < 40 && f.snapshot().state !== 'awaiting_code'; i++) await new Promise(r => setTimeout(r, 100));
+    expect(f.snapshot().state).toBe('awaiting_code');
+    expect(f.snapshot().url).toMatch(/^https:\/\/claude\.com\/cai\/oauth\/authorize\?/);
+    f.cancel('fim do teste');
   });
   it('sem token na saída vira erro, e cancelar funciona', async () => {
     // readCredentialsFallback isolado: sem ele o teste lê o ~/.claude/.credentials.json real da máquina

@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { Readable } from 'node:stream';
 import { randomBytes } from 'node:crypto';
+import { GITHUB_MCP_UPSTREAM, listarContasGithub, nomeMcpGithub } from '../tools/githubAccounts.js';
 import { bloqueadoNaEvolution, evolutionConfig, NOME_CONECTOR_EVOLUTION, NOME_CONECTOR_WHATSAPP, WA_TOKEN_ORION, urlGatewayLocal } from '../tools/evolution.js';
 import { KEYS, getSetting } from '../settings.js';
 import { bloqueadoNoHttp, listarConectoresHttp } from '../tools/conectoresHttp.js';
@@ -9,6 +10,7 @@ import {
   figmaTokenExpirado, figmaUsuarioDe, listarContasFigma, nomeConectorFigma, renovarTokenFigma,
   salvarTokensFigma, trocarCodePorToken, type FigmaAccount,
 } from '../tools/figmaAccounts.js';
+import { bloqueadoNoConectorGcp, contaDoConectorGcp, googleAccessTokenDe, listarContasGoogleCloud } from '../tools/googleCloudAccounts.js';
 
 const CF_API = 'https://api.cloudflare.com/client/v4';
 const FIGMA_MCP_URL = 'https://mcp.figma.com/mcp';
@@ -111,6 +113,21 @@ export async function conectorRoutes(app: FastifyInstance) {
         if (!token) return reply.code(404).send({ error: 'app orion do gateway sem token (settings whatsapp_token_orion)' });
         return repassar(`${urlGatewayLocal()}/${req.params['*']}${qs}`, { apikey: token });
       }
+      if (req.params.nome.startsWith('github-')) {
+        // MCP oficial do GitHub (streamable HTTP) com o PAT injetado aqui — a sessão só conhece esta URL local
+        // (ver githubMcpServers). A resposta vem como SSE mesmo no initialize: repassa o corpo como stream,
+        // sem bufferizar, e devolve Mcp-Session-Id pro cliente seguir a conversa.
+        const conta = (await listarContasGithub(app.pool)).find(c => nomeMcpGithub(c.label) === req.params.nome);
+        if (!conta) return reply.code(404).send({ error: `conta GitHub ${req.params.nome} não existe; veja a aba Tools › GitHub` });
+        if (!/^mcp\/?$/.test(req.params['*'])) return reply.code(404).send({ error: 'esse conector só serve o MCP do GitHub em /mcp/' });
+        // X-MCP-Toolsets (header oficial do servidor): só o que a equipe usa — 45 tools viram ~20.
+        const h: Record<string, string> = { Authorization: `Bearer ${conta.token}`, 'X-MCP-Toolsets': 'context,repos,issues,pull_requests' };
+        for (const k of ['accept', 'content-type', 'mcp-session-id', 'mcp-protocol-version', 'last-event-id']) { const v = req.headers[k]; if (typeof v === 'string') h[k] = v; }
+        const r = await fetch(GITHUB_MCP_UPSTREAM + qs, { method: req.method, headers: h, body: corpo });
+        reply.code(r.status);
+        for (const k of ['content-type', 'mcp-session-id', 'mcp-protocol-version']) { const v = r.headers.get(k); if (v) reply.header(k, v); }
+        return reply.send(r.body ? Readable.fromWeb(r.body as unknown as import('node:stream/web').ReadableStream) : '');
+      }
       const http = (await listarConectoresHttp(app.pool)).find(c => c.nome === req.params.nome);
       if (http) {
         if (bloqueadoNoHttp(http, req.method, req.params['*'])) return reply.code(403).send({ error: `essa operação é bloqueada no conector ${http.nome}; faça no painel do serviço` });
@@ -129,6 +146,14 @@ export async function conectorRoutes(app: FastifyInstance) {
           if (novo) { await salvarTokensFigma(app.pool, contaFigma.id, novo); r = await chamarFigmaMcp(req, novo.accessToken); }
         }
         return pipeResposta(reply, r);
+      }
+      const gcp = contaDoConectorGcp(req.params.nome, await listarContasGoogleCloud(app.pool));
+      if (gcp) {
+        const caminhoGcp = req.params['*'];
+        if (bloqueadoNoConectorGcp(req.method, caminhoGcp)) return reply.code(403).send({ error: 'apagar projeto ou organização inteira é bloqueado no conector; faça no console do Google Cloud' });
+        const token = await googleAccessTokenDe(gcp);
+        if (!token) return reply.code(502).send({ error: 'o Google recusou a credencial dessa conta' });
+        return repassar(`https://${caminhoGcp}${qs}`, { Authorization: `Bearer ${token}` });
       }
       const conta = contaDoConector(req.params.nome, await listarContasCloudflare(app.pool));
       if (!conta) return reply.code(404).send({ error: `conector ${req.params.nome} não existe; veja a aba Tools › Conectores` });

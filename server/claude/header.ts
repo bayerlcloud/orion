@@ -8,6 +8,8 @@
  * - Nível 3 (decisões fechadas): só a linha de índice; o corpo é lido sob demanda pela tool.
  * - Nível 4 (micro-fatos): nunca no append; só via busca da tool orion-memory.
  */
+import { vizinhasParaHeader, type SessaoVizinha } from './vizinhas.js';
+
 export type MemoriaRegra = { title: string; body: string; scope: 'universal' | 'projeto' | 'usuário' };
 export type MemoriaDecisao = { code: string; title: string; summary: string };
 
@@ -32,6 +34,8 @@ export type SessionHeader = {
   cloudflare?: { nome: string; url: string; account_id: string; account_name?: string; email?: string; notes: string }[] | null;
   /** Contas Figma da aba Tools (OAuth): nome do MCP e o que vive em cada uma. */
   figma?: { nome: string; email?: string; notes: string }[] | null;
+  /** Contas Google Cloud da aba Tools (conector simples): nome, URL do proxy local, projeto e o que vive em cada uma. */
+  googleCloud?: { nome: string; url: string; project_id: string; client_email?: string; email?: string; notes: string }[] | null;
   /** Evolution API (WhatsApp) como conector simples: URL do proxy local e servidor real. */
   evolution?: { nome: string; url: string; servidor: string } | null;
   /** WhatsApp do Orion pelo gateway orion-wa (o próprio Orion como app): URL do conector local. */
@@ -40,6 +44,8 @@ export type SessionHeader = {
   conectores?: { nome: string; url: string; dica: string }[] | null;
   /** Cofre: Chrome compartilhado com perfil persistente (MCP `cofre`) e o painel web para login manual. */
   cofre?: { painel: string } | null;
+  /** Outras sessões do mesmo projeto com atividade recente e os arquivos que editaram (vizinhas.ts). */
+  vizinhas?: SessaoVizinha[] | null;
 };
 
 /** Corpo de uma regra nível 2, limitado a REGRA_LINHAS_MAX linhas e indentado sob o título. */
@@ -73,6 +79,10 @@ export function buildSystemAppend(h: SessionHeader): string {
     lines.push('', 'Contas Figma conectadas (OAuth; cada uma é um MCP remoto, tools mcp__<nome>__*): acesso a arquivos, componentes e bibliotecas do Figma. Convite da conta precisa existir no arquivo do cliente.');
     for (const f of h.figma) lines.push(`- ${f.nome}${f.email?.trim() ? ` (${f.email.trim()})` : ''}${f.notes.trim() ? `: ${f.notes.trim()}` : ''}`);
   }
+  if (h.googleCloud?.length) {
+    lines.push('', 'Contas Google Cloud conectadas (conector simples, não é MCP): chame qualquer API do Google (compute, storage, run, cloudresourcemanager...) com curl na URL da conta + host da API + caminho, SEM credencial; o Orion assina o JWT da service account, troca por access token e injeta o Bearer. Ex.: curl <url>/cloudresourcemanager.googleapis.com/v1/projects/<project_id>. Corpo em JSON com -H "Content-Type: application/json". Apagar projeto ou organização inteira é bloqueado.');
+    for (const g of h.googleCloud) lines.push(`- ${g.nome}: ${g.url} (projeto ${g.project_id || '—'}${g.email?.trim() ? `, e-mail ${g.email.trim()}` : ''})${g.notes.trim() ? `: ${g.notes.trim()}` : ''}`);
+  }
   if (h.evolution) {
     lines.push('', `Evolution API (WhatsApp, ${h.evolution.servidor}) como conector simples, não é MCP: chame a API da Evolution v2 com curl em ${h.evolution.url}/<caminho>, SEM apikey; o Orion injeta a chave global. Ex.: curl ${h.evolution.url}/instance/fetchInstances; enviar texto: POST ${h.evolution.url}/message/sendText/<instância> com {"number":"55...","text":"..."}. Instâncias de clientes (Brandspace, TrackingMachine) vivem lá: não mexa em webhook nem reinicie instância de cliente sem pedido explícito. Apagar ou deslogar instância é bloqueado.`);
   }
@@ -85,8 +95,11 @@ export function buildSystemAppend(h: SessionHeader): string {
   }
 
   if (h.cofre) {
-    lines.push('', `Cofre (browser compartilhado): um Chrome real com perfil persistente e logins salvos, disponível pelas tools mcp__cofre__* (navegar, clicar, digitar, screenshot, pdf). Use-o para qualquer coisa que precise de browser. Se um site pedir login, código ou captcha, peça ao Bayerl para abrir ${h.cofre.painel} e resolver na mão; depois continue. É uma instância só, compartilhada: feche as abas que abrir e não faça logout de nada.`);
+    lines.push('', `Cofre (browser compartilhado): um Chrome real com perfil persistente e logins salvos, disponível pelas tools mcp__cofre__* (navegar, clicar, digitar, screenshot, pdf). Use-o para qualquer coisa que precise de browser. Se um site pedir login, código ou captcha, peça para quem está na sessão (qualquer pessoa da equipe, não só o Bayerl) abrir ${h.cofre.painel} e resolver na mão; depois continue. É uma instância só, compartilhada: feche as abas que abrir e não faça logout de nada.`);
   }
+
+  const vizinhas = vizinhasParaHeader(h.vizinhas);
+  if (vizinhas) lines.push('', vizinhas);
 
   const regras = (h.regras ?? []).slice(0, REGRAS_MAX);
   const decisoes = (h.decisoes ?? []).slice(0, DECISOES_MAX);

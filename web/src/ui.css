@@ -1,9 +1,15 @@
-/* Tema do Orion: Tokyo Night (tema do Antigravity, o que a extensão Claude Code renderiza por baixo).
-   Valores tirados de theme-tokyo-night/themes/*.json; `--claude` é o laranja fixo da extensão. */
-:root {
+/* Temas do Orion: um :root[data-theme="<id>"] por tema, ids e catálogo em tema.ts (TEMAS).
+   data-black (AMOLED) escurece qualquer tema escuro na hora, por color-mix, sem precisar de
+   valores próprios por tema. */
+
+/* Tokyo Night (tema do Antigravity, o que a extensão Claude Code renderiza por baixo). Também o
+   :root puro, para quem ainda não rodou tema.ts (1º paint). Valores de theme-tokyo-night/themes/*.json;
+   `--claude` é o laranja fixo da extensão. */
+:root, :root[data-theme="dark"] {
   color-scheme: dark;
   --bg: #16161e; --bg2: #1a1b26; --panel: #16161e; --fg: #a9b1d6; --fg2: #7a80a3; --line: #101014;
-  --hover: #13131a; --active: #202330; --accent: #3d59a1; --accent-2: #3d59a1aa; --ok: #74c991; --bad: #c74e39; --warn: #e1c08d; --info: #3b82f6;
+  --bg-raw: #16161e; --bg2-raw: #1a1b26; --panel-raw: #16161e; --line-raw: #101014; --hover-raw: #13131a; --active-raw: #202330; --code-block-raw: #16161e;
+  --hover: #13131a; --active: #202330; --accent: #3d59a1; --accent-2: #3d59a1aa; --fibra: #3d59a1; --fibra-clara: #7aa2f7; --ok: #74c991; --bad: #c74e39; --warn: #e1c08d; --info: #3b82f6;
   --link: #6183bb; --claude: #d97757; --code-fg: #b4b8cc; --code-block: #16161e; --diff-add: #449dab; --diff-del: #914c54;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
   --font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", Ubuntu, Cantarell, "Helvetica Neue", sans-serif;
@@ -11,11 +17,75 @@
   --muted: var(--fg2); --code-bg: #7f7f7f26;
 }
 :root[data-theme="light"] {
+  /* "Cinza": o claro original do Orion. */
   color-scheme: light;
   --bg: #d6d8df; --bg2: #e6e7ed; --panel: #d6d8df; --fg: #363c4d; --fg2: #707280; --line: #c1c2c7;
-  --hover: #e1e2e8; --active: #dadce3; --accent: #2959aa; --accent-2: #2959aaaa; --ok: #2f8f4e; --bad: #c0392b; --warn: #b8860b; --info: #2563eb;
+  --hover: #e1e2e8; --active: #dadce3; --accent: #2959aa; --accent-2: #2959aaaa; --fibra: #2959aa; --fibra-clara: #3b6fd1; --ok: #2f8f4e; --bad: #c0392b; --warn: #b8860b; --info: #2563eb;
   --link: #2959aa; --claude: #c6613f; --code-fg: #33635c; --code-block: #e6e7ed; --diff-add: #166775; --diff-del: #914c54;
   --muted: var(--fg2); --code-bg: #00000010;
+}
+:root[data-theme="branco"] {
+  /* Branco de fato, não o cinza. */
+  color-scheme: light;
+  --bg: #ffffff; --bg2: #f3f4f6; --panel: #ffffff; --fg: #1f2328; --fg2: #656d76; --line: #e3e3e6;
+  --hover: #f3f4f6; --active: #e9eaed; --accent: #2959aa; --accent-2: #2959aaaa; --ok: #1a7f37; --bad: #c0392b; --warn: #9a6700; --info: #2563eb;
+  --link: #2959aa; --claude: #c6613f; --code-fg: #2a5f57; --code-block: #f3f4f6; --diff-add: #166775; --diff-del: #914c54;
+  --muted: var(--fg2); --code-bg: #00000010;
+}
+:root[data-theme="claude"] {
+  /* Tons quentes de papel do claude.ai. */
+  color-scheme: light;
+  --bg: #f0eee6; --bg2: #faf9f5; --panel: #f0eee6; --fg: #3d3d3a; --fg2: #83827d; --line: #e2e0d6;
+  --hover: #e9e6db; --active: #e2dfd2; --accent: #c96442; --accent-2: #c96442aa; --ok: #2f8f4e; --bad: #c0392b; --warn: #a05a00; --info: #2563eb;
+  --link: #c96442; --claude: #c96442; --code-fg: #5c5950; --code-block: #e9e6db; --diff-add: #2f8f4e; --diff-del: #914c54;
+  --muted: var(--fg2); --code-bg: #00000010;
+}
+:root[data-theme="dracula"] {
+  color-scheme: dark;
+  --bg: #282a36; --bg2: #21222c; --panel: #282a36; --fg: #f8f8f2; --fg2: #6272a4; --line: #191a21;
+  --bg-raw: #282a36; --bg2-raw: #21222c; --panel-raw: #282a36; --line-raw: #191a21; --hover-raw: #21222c; --active-raw: #343746; --code-block-raw: #21222c;
+  --hover: #21222c; --active: #343746; --accent: #bd93f9; --accent-2: #bd93f9aa; --ok: #50fa7b; --bad: #ff5555; --warn: #f1fa8c; --info: #8be9fd;
+  --link: #8be9fd; --claude: #ffb86c; --code-fg: #f1fa8c; --code-block: #21222c; --diff-add: #50fa7b; --diff-del: #ff5555;
+  --muted: var(--fg2); --code-bg: #ffffff12;
+}
+:root[data-theme="nord"] {
+  color-scheme: dark;
+  --bg: #2e3440; --bg2: #3b4252; --panel: #2e3440; --fg: #d8dee9; --fg2: #7b88a1; --line: #262b35;
+  --bg-raw: #2e3440; --bg2-raw: #3b4252; --panel-raw: #2e3440; --line-raw: #262b35; --hover-raw: #3b4252; --active-raw: #434c5e; --code-block-raw: #3b4252;
+  --hover: #3b4252; --active: #434c5e; --accent: #88c0d0; --accent-2: #88c0d0aa; --ok: #a3be8c; --bad: #bf616a; --warn: #ebcb8b; --info: #81a1c1;
+  --link: #88c0d0; --claude: #d08770; --code-fg: #e5e9f0; --code-block: #3b4252; --diff-add: #a3be8c; --diff-del: #bf616a;
+  --muted: var(--fg2); --code-bg: #ffffff12;
+}
+:root[data-theme="orion"] {
+  /* Orion: preto/branco/laranja, o tema padrão do painel (pedido do Gustavo, 24/11/2026). Preto
+     puro de propósito (não precisa de color-mix no AMOLED: já nasce no fundo). */
+  color-scheme: dark;
+  --bg: #000000; --bg2: #0a0a0a; --panel: #000000; --fg: #ffffff; --fg2: #a3a3a3; --line: #232323;
+  --bg-raw: #000000; --bg2-raw: #0a0a0a; --panel-raw: #000000; --line-raw: #232323; --hover-raw: #161616; --active-raw: #212121; --code-block-raw: #0a0a0a;
+  --hover: #161616; --active: #212121; --accent: #ff7a1a; --accent-2: #ff7a1aaa; --ok: #3ddc84; --bad: #ff5c5c; --warn: #ffc24b; --info: #4ea1ff;
+  --link: #ff9144; --claude: #ff7a1a; --code-fg: #ffb37a; --code-block: #0a0a0a; --diff-add: #3ddc84; --diff-del: #ff5c5c;
+  --muted: var(--fg2); --code-bg: #ffffff12;
+}
+:root[data-theme="one-dark"] {
+  color-scheme: dark;
+  --bg: #282c34; --bg2: #21252b; --panel: #282c34; --fg: #abb2bf; --fg2: #5c6370; --line: #181a1f;
+  --bg-raw: #282c34; --bg2-raw: #21252b; --panel-raw: #282c34; --line-raw: #181a1f; --hover-raw: #2c313a; --active-raw: #3a3f4b; --code-block-raw: #21252b;
+  --hover: #2c313a; --active: #3a3f4b; --accent: #61afef; --accent-2: #61afefaa; --ok: #98c379; --bad: #e06c75; --warn: #e5c07b; --info: #56b6c2;
+  --link: #61afef; --claude: #d19a66; --code-fg: #e5c07b; --code-block: #21252b; --diff-add: #98c379; --diff-del: #e06c75;
+  --muted: var(--fg2); --code-bg: #ffffff12;
+}
+:root[data-black] {
+  /* Black (AMOLED): puxa qualquer tema escuro pro preto puro; pixels apagados gastam menos bateria.
+     Parte de --X-raw (valor "puro" do tema, sem color-mix), não de --X: referenciar a própria
+     variável que esta regra também define forma ciclo e o navegador invalida ela inteira (o bug
+     relatado pelo Gustavo, 24/11/2026: o AMOLED sumia).
+     Percentuais baixos de propósito (pedido do Gustavo, 24/11/2026: "o preto não está preto"):
+     o fundo e o painel quase não guardam a cor original do tema, só line/hover/active ficam com
+     um resto maior, pra ainda dar pra diferenciar um do outro sem clarear o preto. */
+  --bg: color-mix(in srgb, var(--bg-raw) 8%, black); --bg2: color-mix(in srgb, var(--bg2-raw) 14%, black);
+  --panel: color-mix(in srgb, var(--panel-raw) 8%, black); --line: color-mix(in srgb, var(--line-raw) 45%, black);
+  --hover: color-mix(in srgb, var(--hover-raw) 22%, black); --active: color-mix(in srgb, var(--active-raw) 28%, black);
+  --code-block: color-mix(in srgb, var(--code-block-raw) 10%, black);
 }
 * { box-sizing: border-box; }
 /* Barras de rolagem do sistema todo: finas (6px), um pouco mais claras que o fundo (Bayerl 29/09: escura demais some). Sem `scrollbar-width`
@@ -28,7 +98,8 @@
 ::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--fg) 32%, transparent); }
 ::-webkit-scrollbar-corner { background: transparent; }
 @supports (-moz-appearance: none) { * { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--fg) 18%, transparent) transparent; } }
-html, body, #root { height: 100%; margin: 0; }
+html, body, #root { height: 100%; margin: 0; overflow: hidden; }
+@supports (height: 100dvh) { html, body, #root { height: var(--app-h, 100dvh); } }
 body { background: var(--bg); color: var(--fg); font: 13px/1.5 var(--font); -webkit-font-smoothing: antialiased; }
 a { color: var(--link); }
 button.link { color: var(--fg); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; font: inherit; }
@@ -41,6 +112,8 @@ code, .mono { font-family: var(--mono); font-size: 12px; color: var(--code-fg); 
 
 /* ===== login ===== */
 .login { width: 100%; max-width: 320px; border: 1px solid var(--line); background: var(--bg2); padding: 24px; display: grid; gap: 14px; border-radius: 10px; }
+.login-stage { position: relative; overflow: hidden; }
+.login-stage .login { position: relative; z-index: 1; background: color-mix(in srgb, var(--bg2) 86%, transparent); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
 .login label { display: grid; gap: 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--fg2); }
 input, select, textarea { font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
 input:focus, select:focus, textarea:focus { outline: none; border-color: color-mix(in srgb, var(--accent) 65%, transparent); }
@@ -129,7 +202,9 @@ strong { color: var(--fg); }
   .avatar-menu { left: auto; right: 0; bottom: auto; top: 40px; }
   .content { padding: 14px 16px; }
   /* minmax(0,1fr): sem isso a trilha 1fr cresce até a largura mínima da barra de ícones (~426px) e a tela toda rola de lado. */
-  .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: 48px minmax(0, 1fr); height: 100dvh; }
+  .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: 48px minmax(0, 1fr); height: var(--app-h, 100dvh); }
+  /* recorte da câmera / cantos arredondados em paisagem (viewport-fit=cover no index.html) */
+  .shell { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
   .rail { min-width: 0; }
   .rail-nav { min-width: 0; scrollbar-width: none; }
   .rail-nav::-webkit-scrollbar { display: none; }
@@ -189,3 +264,85 @@ strong { color: var(--fg); }
 .cfg-claude-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; margin-top: 10px; }
 .cfg-claude-card { display: flex; flex-direction: column; gap: 6px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
 .cfg-claude-card .cfg-actions { margin-top: auto; display: flex; gap: 8px; align-items: center; }
+
+/* Painel do Orion à direita (chat com o agente do sistema). Fica montado; fechado só some. */
+.shell.has-orion { grid-template-columns: 52px 1fr 360px; }
+.shell:not(.has-orion) .orion-panel { display: none; }
+.orion-toggle { position: fixed; top: 0; right: 0; z-index: 25; width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; background: none; border: 0; color: var(--fg2); cursor: pointer; border-radius: 6px; }
+.orion-toggle:hover, .orion-toggle.is-open { color: var(--fg); }
+.orion-toggle:hover { background: var(--hover); }
+.cc-tabs { padding-right: 20px; } /* espaço do ⋮ no canto (mesma caixa 20x20 dos outros botões da barra) */
+.orion-panel { display: flex; flex-direction: column; min-width: 0; height: 100vh; border-left: 1px solid var(--line); background: var(--panel); }
+.orion-panel-head { height: 36px; flex-shrink: 0; display: flex; align-items: center; padding: 0 44px 0 14px; border-bottom: 1px solid var(--line); font-weight: 600; color: var(--fg); }
+.orion-panel-msgs { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.orion-msg { white-space: pre-wrap; word-break: break-word; line-height: 1.5; }
+.orion-msg.is-me { align-self: flex-end; max-width: 85%; background: var(--bg2); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; }
+.orion-msg.is-orion { color: var(--fg); }
+.orion-msg.is-tool { font-size: 12px; color: var(--fg2); }
+.orion-msg.is-erro { color: #e5484d; }
+.orion-panel-contexto { padding: 4px 14px; font-size: 11px; color: var(--fg2); border-top: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.orion-panel-input { padding: 10px; border-top: 1px solid var(--line); }
+.orion-panel-input textarea { width: 100%; resize: none; display: block; }
+
+/* Chat entre pessoas do painel: botão flutuante no canto inferior direito (canto superior é do
+   Orion) e drawer sobre o conteúdo (position: fixed, não entra no grid do .shell). */
+.chat-toggle { position: fixed; bottom: 16px; right: 16px; z-index: 26; width: 44px; height: 44px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: var(--panel); border: 1px solid var(--line); color: var(--fg2); cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
+.chat-toggle:hover { color: var(--fg); }
+/* Celular na página do Claude: o botão do chat ficava em cima do Enviar do compositor (o toque ia para o chat). */
+@media (max-width: 800px) { body[data-page="/claude"] .chat-toggle { bottom: calc(140px + env(safe-area-inset-bottom)); right: 10px; width: 40px; height: 40px; opacity: .85; } }
+.chat-badge { min-width: 16px; height: 16px; padding: 0 3px; border-radius: 8px; background: var(--accent); color: #fff; font-size: 10px; line-height: 16px; text-align: center; }
+.chat-toggle .chat-badge { position: absolute; top: -4px; right: -4px; }
+.chat-panel { position: fixed; bottom: 72px; right: 16px; z-index: 26; width: 320px; height: 440px; max-height: calc(100vh - 100px); display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; box-shadow: 0 4px 24px rgba(0,0,0,.35); }
+.chat-panel-head { height: 40px; flex-shrink: 0; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-bottom: 1px solid var(--line); font-weight: 600; color: var(--fg); }
+.chat-panel-head > span { flex: 1; }
+.chat-voltar, .chat-fechar { background: none; border: 0; color: var(--fg2); cursor: pointer; font-size: 18px; line-height: 1; padding: 2px 4px; }
+.chat-voltar:hover, .chat-fechar:hover { color: var(--fg); }
+.chat-lista { flex: 1; overflow-y: auto; display: flex; flex-direction: column; }
+.chat-conversa { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 14px; background: none; border: 0; border-bottom: 1px solid var(--line); color: var(--fg); text-align: left; cursor: pointer; }
+.chat-conversa:hover { background: var(--hover); }
+.chat-msgs { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.chat-msg { display: flex; flex-direction: column; max-width: 85%; }
+.chat-msg.is-me { align-self: flex-end; align-items: flex-end; }
+.chat-msg-autor { font-size: 11px; color: var(--fg2); margin-bottom: 2px; }
+.chat-msg-bolha { white-space: pre-wrap; word-break: break-word; line-height: 1.4; background: var(--bg2); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; }
+.chat-msg.is-me .chat-msg-bolha { background: var(--accent); color: #fff; border-color: transparent; }
+.chat-input { padding: 8px; border-top: 1px solid var(--line); }
+.chat-input textarea { width: 100%; resize: none; display: block; }
+.chat-conversa.is-orion { font-weight: 600; }
+.chat-msg.is-orion .chat-msg-bolha { border-color: var(--accent); }
+.chat-msg.is-orion .chat-msg-autor { color: var(--accent); font-weight: 600; }
+.chat-mencao { color: var(--accent); font-weight: 600; }
+.chat-respondendo { color: var(--fg2); font-style: italic; }
+
+/* Ditado por voz (web/src/claude/Ditado.tsx): botão de microfone da tela "Olá, Orion.". Vermelho
+   pulsando enquanto grava, com o tempo; spinner enquanto transcreve. */
+.ditado { position: relative; display: inline-flex; flex-shrink: 0; }
+.ditado-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 30px; min-width: 30px; padding: 0 7px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg2); color: var(--fg2); font: inherit; font-size: 12px; cursor: pointer; transition: background .15s, color .15s, border-color .15s; }
+.ditado-btn:hover:not(:disabled) { background: var(--hover); color: var(--fg); border-color: color-mix(in srgb, var(--fg2) 45%, transparent); }
+.ditado-btn:disabled { cursor: default; opacity: .8; }
+.ditado-btn.is-recording { background: color-mix(in srgb, var(--bad) 18%, transparent); border-color: color-mix(in srgb, var(--bad) 50%, transparent); color: var(--bad); font-variant-numeric: tabular-nums; }
+.ditado-btn.is-recording .ditado-icon { animation: ditado-pulsa 1.1s ease-in-out infinite; }
+.ditado-btn.is-busy { color: var(--fg2); }
+.ditado-spinner { width: 12px; height: 12px; border: 1.5px solid var(--line); border-top-color: currentColor; border-radius: 50%; animation: ditado-gira .7s linear infinite; flex-shrink: 0; }
+.ditado-erro { position: absolute; z-index: 5; bottom: calc(100% + 6px); right: 0; width: max-content; max-width: min(260px, 80vw); padding: 5px 8px; border-radius: 6px; border: 1px solid var(--bad); background: var(--bg2); color: var(--bad); font-size: 11px; line-height: 1.35; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.35); }
+@keyframes ditado-pulsa { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .55; transform: scale(.9); } }
+@keyframes ditado-gira { to { transform: rotate(360deg); } }
+
+/* ===== fibra ótica (Fibra.tsx): o "O" de anéis que flui atrás da tela "Olá, Orion." e do login ===== */
+.fibra { position: absolute; inset: 0; z-index: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; overflow: hidden; border-radius: inherit; }
+.fibra-halo { position: absolute; width: 60vmin; height: 60vmin; border-radius: 50%; background: var(--fibra); filter: blur(140px); opacity: .22; }
+:root[data-theme="light"] .fibra-halo { opacity: .12; }
+.fibra svg { position: relative; width: min(78vh, 900px); height: auto; }
+.fibra circle { stroke-dasharray: 900 300; animation: fibra-flui 30s linear infinite; }
+@keyframes fibra-flui { to { stroke-dashoffset: -1200; } }
+/* Parallax de voz: enquanto a pessoa dita, Ditado.tsx escreve --voz (0..1, volume) e --voz-sway (-1..1,
+   balanço lento) no <html>. Cada camada tem a própria profundidade (--prof): as de fora sobem, crescem e
+   balançam mais que as de dentro; o halo respira junto. Sem voz as variáveis valem 0 e nada se mexe. */
+.fibra-camada { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; will-change: transform;
+  transition: transform .16s ease-out, filter .16s ease-out;
+  filter: brightness(calc(1 + var(--voz, 0) * .35));
+  transform: translate3d(calc(var(--voz-sway, 0) * var(--prof, 1) * 14px), calc(var(--voz, 0) * var(--prof, 1) * -16px), 0) scale(calc(1 + var(--voz, 0) * var(--prof, 1) * .05)); }
+.fibra-halo { transition: transform .2s ease-out, opacity .25s ease-out; transform: scale(calc(1 + var(--voz, 0) * .5)); }
+:root[style*="--voz-on: 1"] .fibra-halo { opacity: calc(.22 + var(--voz, 0) * .3); }
+@media (prefers-reduced-motion: reduce) { .fibra circle { animation: none; } .fibra-camada, .fibra-halo { transform: none !important; filter: none; transition: none; } }
+@media (max-width: 900px) { .fibra svg { width: 110vw; } }

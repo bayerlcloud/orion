@@ -23,7 +23,8 @@ export type AskQuestion = { header?: string; question: string; multiSelect?: boo
 export type UserAttachment = { kind: 'image' | 'file'; name: string; media_type?: string; path?: string };
 
 export type ConvEvent =
-  | { id: string; kind: 'user'; text: string; attachments?: UserAttachment[] }
+  /** `when`: `_when` real da mensagem (ver reduceSdkMessages), pra mostrar data/hora de envio. */
+  | { id: string; kind: 'user'; text: string; attachments?: UserAttachment[]; when?: number; pending?: boolean }
   /**
    * `interrupted`: rótulo amigável ("Interrompido"/"Ferramenta interrompida") quando este texto é o
    * que restou de uma resposta cortada por um stop manual (botão Parar) — distinto de erro: renderiza
@@ -36,6 +37,8 @@ export type ConvEvent =
   | {
       id: string; kind: 'tool'; toolUseId: string; name: string; label: string; description?: string;
       input: unknown; inputText?: string; output?: string; isError?: boolean; status: ToolStatus;
+      /** Imagens que voltaram no resultado (Read de imagem, screenshot), como data URL. */
+      images?: string[];
     }
   | {
       id: string; kind: 'permission'; toolUseId: string; name: string; label: string; description: string; inputText: string; questions?: AskQuestion[];
@@ -45,6 +48,8 @@ export type ConvEvent =
     }
   | { id: string; kind: 'result'; ok: boolean; durationMs?: number; turns?: number; inputTokens?: number; outputTokens?: number; error?: string }
   | { id: string; kind: 'system'; text: string }
+  /** Compactação automática de contexto do CLI: o resumo vem como mensagem `user` sintética ("This session is being continued…"); a Timeline mostra um divisor dobrável, como a extensão. */
+  | { id: string; kind: 'compact'; summary: string }
   /** Nota do Orion na conversa (integração na raiz, pasta da sessão, sessão paralela). */
   | { id: string; kind: 'aviso'; text: string }
   /**
@@ -69,7 +74,7 @@ export type SdkContentBlock =
   | { type: 'thinking'; thinking: string }
   | { type: 'redacted_thinking' }
   | { type: 'tool_use'; id: string; name: string; input: unknown }
-  | { type: 'tool_result'; tool_use_id: string; content?: string | { type: 'text'; text: string }[]; is_error?: boolean };
+  | { type: 'tool_result'; tool_use_id: string; content?: string | ({ type: 'text'; text: string } | { type: 'image'; source?: { type?: string; media_type?: string; data?: string } })[]; is_error?: boolean };
 
 export type SdkMessage =
   | { type: 'system'; subtype: 'init'; session_id?: string; model?: string; cwd?: string }
@@ -94,7 +99,7 @@ export type SdkMessage =
    * tools dinâmicas têm forma própria) — lido de forma defensiva, nunca assumido.
    */
   | { type: 'user'; message: { content: string | SdkContentBlock[]; attachments?: UserAttachment[] }; tool_use_result?: unknown; parent_tool_use_id?: string | null }
-  | { type: 'result'; subtype: string; is_error?: boolean; duration_ms?: number; num_turns?: number; result?: string; modelUsage?: Record<string, { inputTokens?: number; outputTokens?: number }>; usage?: { input_tokens?: number; output_tokens?: number } }
+  | { type: 'result'; subtype: string; is_error?: boolean; duration_ms?: number; num_turns?: number; result?: string; modelUsage?: Record<string, { inputTokens?: number; outputTokens?: number }>; usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number } }
   | { type: 'stream_event'; event: unknown };
 
 /**
@@ -162,6 +167,10 @@ export type SessionGroupInfo = { id: string; name: string; createdAt: number };
 
 export type SessionSummary = {
   id: string; title: string; status: SessionStatus; updatedAt: number; open?: boolean; group?: string; project?: string; projectName?: string; archived?: boolean;
+  /** Sessão fixada (`claude_sessions.pinned`): sobe pro topo da lista, antes das outras. */
+  pinned?: boolean;
+  /** Sessão privada (`claude_sessions.private`): só quem criou e o owner veem. Olhinho na sessão. */
+  private?: boolean;
   /** Quem criou a sessão: avatar na lista e filtro "Minhas". */
   userId?: number; userName?: string;
   /** Nome do worktree desta sessão (derivado do `cwd`, ver `sessionWorktreeName` em mapper.ts) — `undefined` quando a sessão roda na raiz do projeto, sem worktree. Alimenta a pill em Sidebar.tsx. */
