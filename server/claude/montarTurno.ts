@@ -26,7 +26,8 @@ import { branchAtual } from '../tasks/git.js';
 import { githubMcpServers, githubParaHeader, listarContasGithub, type GithubAccount } from '../tools/githubAccounts.js';
 import { contaGithubDoProjeto, desarquivar, disallowConectores, donoDoRemote, envConectores, envLeve, listarConectoresClaudeAi, metaLeveza, remoteOrigin, type MetaLeveza } from '../tools/leveza.js';
 import { WA_TOKEN_ORION, evolutionConfig, evolutionParaHeader, whatsappParaHeader } from '../tools/evolution.js';
-import { cloudflareParaHeader, listarContasCloudflare } from '../tools/cloudflareAccounts.js';
+import { CONECTOR_BASE, cloudflareParaHeader, listarContasCloudflare } from '../tools/cloudflareAccounts.js';
+import { figmaMcpServers, figmaParaHeader, listarContasFigma } from '../tools/figmaAccounts.js';
 import { googleCloudParaHeader, listarContasGoogleCloud } from '../tools/googleCloudAccounts.js';
 import { conectoresHttpParaHeader, listarConectoresHttp } from '../tools/conectoresHttp.js';
 import { cofreCdpUrl, cofreMcpServers, cofrePainelUrl, cofreParaHeader } from '../tools/cofre.js';
@@ -161,6 +162,7 @@ export async function montarTurno(pool: Pool, fila: FilaIntegracao, o: PedidoTur
     // A orion-memory recebe o contexto da SESSÃO (projeto + criador, s.user_id): é ele que vira o escopo padrão do salvar.
     mcpServers: {
       ...githubMcpServers(contas),
+      ...figmaMcpServers(await listarContasFigma(pool), CONECTOR_BASE.replace(/\/conector$/, '')),
       // Cofre (navegador compartilhado, 32 tools): só em projeto que ligou (projects.meta.cofre, ver tools/leveza.ts).
       ...(meta.leve.cofre ? (cofreMcpServers(cofreCdpUrl()) ?? {}) : {}),
       'orion-memory': orionMemoryServer(pool, { sessionId: s.id, projectId, userId: s.user_id, autorId: o.userId }),
@@ -176,6 +178,7 @@ export async function montarTurno(pool: Pool, fila: FilaIntegracao, o: PedidoTur
       ...(await memoriasPara(pool, projectId, o.userId, log)),
       github: githubParaHeader(contas),
       cloudflare: cloudflareParaHeader(await listarContasCloudflare(pool)),
+      figma: figmaParaHeader(await listarContasFigma(pool)),
       googleCloud: googleCloudParaHeader(await listarContasGoogleCloud(pool)),
       evolution: evolutionParaHeader(await evolutionConfig(pool)),
       whatsapp: whatsappParaHeader(await getSetting(pool, WA_TOKEN_ORION)),

@@ -7,6 +7,7 @@ import { ATIVACAO_LABEL, CATALOGO_DIR, chaveDe, raizesPadrao, scanTudo, type Ski
 import { TODOS, ehDoCatalogo, ensureSkillPrefsTable, estadoDe, gravarPref, invalidarCatalogo, lerPrefs } from '../tools/skillPrefs.js';
 import { ensureGithubAccountsTable, githubLoginDe, listarContasGithub, looksLikeGithubToken, maskGithubToken, nomeMcpGithub, type GithubAccount } from '../tools/githubAccounts.js';
 import { cloudflareContaDe, ensureCloudflareAccountsTable, listarContasCloudflare, looksLikeCloudflareAccountId, looksLikeCloudflareToken, maskCloudflareToken, nomeConectorCloudflare, urlDoConector, type CloudflareAccount } from '../tools/cloudflareAccounts.js';
+import { ensureFigmaAccountsTable, listarContasFigma, maskFigmaToken, nomeConectorFigma, type FigmaAccount } from '../tools/figmaAccounts.js';
 import { ensureGoogleCloudAccountsTable, googleCloudContaDe, listarContasGoogleCloud, maskServiceAccountJson, nomeConectorGoogleCloud, parseServiceAccountJson, urlDoConectorGcp, type GoogleCloudAccount } from '../tools/googleCloudAccounts.js';
 
 import { evolutionResumo } from '../tools/evolution.js';
@@ -148,6 +149,7 @@ export async function toolsRoutes(app: FastifyInstance) {
   // ---------- contas GitHub (cada uma vira um MCP em toda sessão; token nunca sai daqui) ----------
   await ensureGithubAccountsTable(app.pool);
   await ensureCloudflareAccountsTable(app.pool);
+  await ensureFigmaAccountsTable(app.pool);
   await ensureGoogleCloudAccountsTable(app.pool);
   const contaPublica = (c: GithubAccount) => ({ id: c.id, label: c.label, login: c.login, email: c.email, notes: c.notes, mcp: nomeMcpGithub(c.label), token_hint: maskGithubToken(c.token) });
   const soAdmin = (req: any, reply: any) => req.user!.role !== 'owner' ? reply.code(403).send({ error: 'só o admin' }) : null;
@@ -244,6 +246,40 @@ export async function toolsRoutes(app: FastifyInstance) {
     const id = intParam(req.params.id);
     if (!id) return reply.code(400).send({ error: 'id inválido' });
     const del = await app.pool.query('DELETE FROM cloudflare_accounts WHERE id = $1', [id]);
+    if (!del.rowCount) return reply.code(404).send({ error: 'não encontrada' });
+    return { ok: true };
+  });
+
+  // ---------- conta Figma (OAuth; conectar é pelo redirect /conector/figma/oauth/start, não aqui) ----------
+  const fgPublica = (c: FigmaAccount) => ({ id: c.id, label: c.label, email: c.email, notes: c.notes, mcp: nomeConectorFigma(c.label), token_hint: maskFigmaToken(c.access_token) });
+
+  app.get('/api/tools/figma', async () => ({ contas: (await listarContasFigma(app.pool)).map(fgPublica), client_id_configurado: !!(await getSetting(app.pool, KEYS.figmaClientId)) }));
+
+  app.put<{ Body: { client_id?: string; client_secret?: string } }>('/api/tools/figma/credenciais', async (req, reply) => {
+    if (soAdmin(req, reply)) return;
+    const clientId = (req.body?.client_id ?? '').trim();
+    const clientSecret = (req.body?.client_secret ?? '').trim();
+    if (clientId) await setSetting(app.pool, KEYS.figmaClientId, clientId, req.user!.id);
+    if (clientSecret) await setSetting(app.pool, KEYS.figmaClientSecret, clientSecret, req.user!.id);
+    return { client_id_configurado: !!(await getSetting(app.pool, KEYS.figmaClientId)) };
+  });
+
+  app.put<{ Params: { id: string }; Body: { label?: string; email?: string; notes?: string } }>('/api/tools/figma/:id', async (req, reply) => {
+    if (soAdmin(req, reply)) return;
+    const id = intParam(req.params.id);
+    if (!id) return reply.code(400).send({ error: 'id inválido' });
+    const { rows } = await app.pool.query(
+      `UPDATE figma_accounts SET notes = COALESCE($2::text, notes), email = COALESCE($3::text, email), updated_at = now()
+        WHERE id = $1 RETURNING id, label, email, access_token, notes`, [id, req.body?.notes === undefined ? null : req.body.notes.trim(), req.body?.email === undefined ? null : req.body.email.trim()]);
+    if (!rows[0]) return reply.code(404).send({ error: 'não encontrada' });
+    return { conta: fgPublica(rows[0]) };
+  });
+
+  app.delete<{ Params: { id: string } }>('/api/tools/figma/:id', async (req, reply) => {
+    if (soAdmin(req, reply)) return;
+    const id = intParam(req.params.id);
+    if (!id) return reply.code(400).send({ error: 'id inválido' });
+    const del = await app.pool.query('DELETE FROM figma_accounts WHERE id = $1', [id]);
     if (!del.rowCount) return reply.code(404).send({ error: 'não encontrada' });
     return { ok: true };
   });

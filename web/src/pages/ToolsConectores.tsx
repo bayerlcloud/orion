@@ -3,14 +3,15 @@ import { api, type User } from '../api';
 import { IcoCloudflare, IcoGithub, IcoGoogleCloud } from '../icons';
 import ToolsNotas, { copiar } from './ToolsNotas';
 import ToolsContaModal from './ToolsContaModal';
-import { confirmar } from '../dialogo';
+import { confirmar, perguntar } from '../dialogo';
 
 type Github = { id: number; label: string; login: string; email: string; notes: string; mcp: string; token_hint: string };
 type Cloudflare = { id: number; label: string; account_id: string; account_name: string; email: string; notes: string; nome: string; url: string; token_hint: string };
+type Figma = { id: number; label: string; email: string; notes: string; mcp: string; token_hint: string };
 type GoogleCloud = { id: number; label: string; project_id: string; client_email: string; email: string; notes: string; nome: string; url: string; sa_hint: string };
 type Kind = 'tool' | 'skill' | 'mcp';
 type ToolItem = { id: number; kind: Kind; name: string; description: string; icon: string; status: 'ativo' | 'inativo'; link: string | null; details: string; tag: string | null; created_by_name: string | null };
-type Prov = 'github' | 'cloudflare' | 'google-cloud';
+type Prov = 'github' | 'cloudflare' | 'figma' | 'google-cloud';
 type Hostinger = { conectado: boolean; token_hint: string | null };
 type Evolution = { conectado: boolean; servidor: string | null; local: string | null; proxy: string; key_hint: string | null; versao: string | null; instancias: { nome: string; status: string }[] };
 type Tipo = Prov | 'hostinger' | 'evolution' | Kind;
@@ -24,14 +25,15 @@ const TIPO: Record<Tipo, { titulo: string; badge: string; classe: string }> = {
   'google-cloud': { titulo: 'Google Cloud', badge: 'Conector', classe: 'is-conector' },
   hostinger: { titulo: 'Hostinger', badge: 'MCP', classe: 'is-mcp' },
   evolution: { titulo: 'Evolution (WhatsApp)', badge: 'Conector', classe: 'is-conector' },
+  figma: { titulo: 'Figma', badge: 'MCP', classe: 'is-mcp' },
   mcp: { titulo: 'MCP', badge: 'MCP', classe: 'is-mcp' },
   tool: { titulo: 'Tool', badge: 'Tool', classe: 'is-tool' },
   skill: { titulo: 'Skill', badge: 'Skill', classe: 'is-skill' },
 };
-const API: Record<Prov, string> = { github: '/api/tools/github', cloudflare: '/api/tools/cloudflare', 'google-cloud': '/api/tools/google-cloud' };
+const API: Record<Prov, string> = { github: '/api/tools/github', cloudflare: '/api/tools/cloudflare', figma: '/api/tools/figma', 'google-cloud': '/api/tools/google-cloud' };
 const KINDS: Kind[] = ['mcp', 'tool', 'skill'];
-const FILTROS: (Tipo | 'todos')[] = ['todos', 'github', 'cloudflare', 'google-cloud', 'hostinger', 'evolution', 'mcp', 'tool', 'skill'];
-const ehConta = (t: Tipo): t is Prov => t === 'github' || t === 'cloudflare' || t === 'google-cloud';
+const FILTROS: (Tipo | 'todos')[] = ['todos', 'github', 'cloudflare', 'figma', 'google-cloud', 'hostinger', 'evolution', 'mcp', 'tool', 'skill'];
+const ehConta = (t: Tipo): t is Prov => t === 'github' || t === 'cloudflare' || t === 'figma' || t === 'google-cloud';
 
 const HOSTINGER_NOTAS = `O token da API Hostinger vira o conector simples "hostinger" (proxy local, sem processo por sessão). A sessão chama http://127.0.0.1:3000/conector/hostinger/<caminho> com curl e o Orion injeta o token. Antes eram 8 MCPs por sessão (~1,4 GB de RAM em cada uma).
 
@@ -59,11 +61,14 @@ type FormCat = { id: number | null; v: ReturnType<typeof catVazio> };
 export default function ToolsConectores({ user }: { user: User }) {
   const [gh, setGh] = useState<Github[]>([]);
   const [cf, setCf] = useState<Cloudflare[]>([]);
+  const [fg, setFg] = useState<Figma[]>([]);
+  const [fgClientOk, setFgClientOk] = useState(false);
   const [gcp, setGcp] = useState<GoogleCloud[]>([]);
   const [cat, setCat] = useState<ToolItem[]>([]);
   const [host, setHost] = useState<Hostinger | null>(null);
   const [evo, setEvo] = useState<Evolution | null>(null);
   const [formHost, setFormHost] = useState<string | null>(null);
+  const [formFigmaApp, setFormFigmaApp] = useState<{ client_id: string; client_secret: string } | null>(null);
   const [erro, setErro] = useState('');
   const [busy, setBusy] = useState(false);
   const [filtro, setFiltro] = useState<Tipo | 'todos'>('todos');
@@ -77,6 +82,7 @@ export default function ToolsConectores({ user }: { user: User }) {
       const [g, c, gc, t, h] = await Promise.all([api<{ contas: Github[] }>(API.github), api<{ contas: Cloudflare[] }>(API.cloudflare), api<{ contas: GoogleCloud[] }>(API['google-cloud']), api<{ tools: ToolItem[] }>('/api/tools'), api<Hostinger>('/api/tools/hostinger')]);
       setGh(g.contas); setCf(c.contas); setGcp(gc.contas); setCat(t.tools); setHost(h); setErro('');
       api<Evolution>('/api/tools/evolution').then(setEvo, () => setEvo(null));
+      api<{ contas: Figma[]; client_id_configurado: boolean }>('/api/tools/figma').then(f => { setFg(f.contas); setFgClientOk(f.client_id_configurado); }, () => {});
     } catch (e: any) { setErro(e.message); }
   }
   useEffect(() => { void load(); }, []);
@@ -86,6 +92,8 @@ export default function ToolsConectores({ user }: { user: User }) {
       linhas: [['tools', `mcp__${c.mcp}__*`], ['token', c.token_hint]] })),
     ...cf.map((c): Card => ({ tipo: 'cloudflare', id: c.id, label: c.label, sub: c.email || c.account_name, notas: c.notes, icone: <IcoCloudflare />,
       linhas: [['account', c.account_id], ['proxy', c.url, c.url.replace(/^https?:\/\/[^/]+/, '')], ['token', c.token_hint]] })),
+    ...fg.map((c): Card => ({ tipo: 'figma', id: c.id, label: c.label, sub: c.email, notas: c.notes, icone: '🎨',
+      linhas: [['tools', `mcp__${c.mcp}__*`], ['token', c.token_hint]] })),
     ...gcp.map((c): Card => ({ tipo: 'google-cloud', id: c.id, label: c.label, sub: c.email || c.client_email, notas: c.notes, icone: <IcoGoogleCloud />,
       linhas: [['projeto', c.project_id || '—'], ['proxy', c.url, c.url.replace(/^https?:\/\/[^/]+/, '')], ['service account', c.sa_hint]] })),
     ...(host ? [{ tipo: 'hostinger' as const, id: 0, label: 'hostinger', sub: host.conectado ? 'conector simples em /conector/hostinger' : 'sem token: conector inativo', notas: 'DNS, domínios, VPS, hosting, WordPress, billing, e-commerce e e-mail marketing.', detalhes: HOSTINGER_NOTAS, icone: '🌐',
@@ -96,7 +104,7 @@ export default function ToolsConectores({ user }: { user: User }) {
         ['instâncias', evo.instancias.map(i => `${i.nome}: ${i.status}`).join('\n') || 'nenhuma', `${evo.instancias.length}`]] as Linha[] }] : []),
     ...cat.map((t): Card => ({ tipo: t.kind, id: t.id, label: t.name, sub: '', notas: t.description, detalhes: t.details, tag: t.tag, icone: t.icon, status: t.status, autor: t.created_by_name,
       linhas: t.link ? [['link', t.link, t.link.replace(/^https?:\/\//, '')]] : [] })),
-  ], [gh, cf, gcp, cat, host, evo]);
+  ], [gh, cf, fg, gcp, cat, host, evo]);
   const contagem = useMemo(() => {
     const c: Record<string, number> = { todos: cards.length };
     for (const k of cards) c[k.tipo] = (c[k.tipo] ?? 0) + 1;
@@ -104,14 +112,30 @@ export default function ToolsConectores({ user }: { user: User }) {
   }, [cards]);
   const visiveis = filtro === 'todos' ? cards : cards.filter(c => c.tipo === filtro);
 
-  // ---- contas (GitHub / Cloudflare) ----
+  // ---- contas (GitHub / Cloudflare / Figma) ----
   function novaConta(prov: Prov) { setFormCat(null); setFormConta({ prov, id: null, v: contaVazia() }); }
   function editarConta(c: Card) {
     if (!ehConta(c.tipo)) return;
-    const orig = c.tipo === 'github' ? gh.find(x => x.id === c.id) : c.tipo === 'cloudflare' ? cf.find(x => x.id === c.id) : gcp.find(x => x.id === c.id);
+    const orig = c.tipo === 'github' ? gh.find(x => x.id === c.id) : c.tipo === 'cloudflare' ? cf.find(x => x.id === c.id) : c.tipo === 'figma' ? fg.find(x => x.id === c.id) : gcp.find(x => x.id === c.id);
     if (!orig) return;
     setOpen(null); setFormCat(null);
     setFormConta({ prov: c.tipo, id: c.id, v: { label: orig.label, account_id: (orig as Cloudflare).account_id ?? '', token: '', sa_json: '', email: orig.email, notes: orig.notes } });
+  }
+  /** Figma não entra pelo form: o botão "+ Figma" manda o browser pro /conector/figma/oauth/start (código fica no Orion, nunca aqui). */
+  async function conectarFigma() {
+    if (!fgClientOk) { setFormFigmaApp({ client_id: '', client_secret: '' }); return; }
+    const label = await perguntar('Nome da conta (ex.: bayerl)', 'bayerl');
+    if (label === null) return;
+    window.location.href = `/conector/figma/oauth/start?label=${encodeURIComponent(label.trim() || 'bayerl')}`;
+  }
+  async function salvarFigmaApp() {
+    if (!formFigmaApp) return;
+    setBusy(true); setErro('');
+    try {
+      await api('/api/tools/figma/credenciais', { method: 'PUT', body: JSON.stringify(formFigmaApp) });
+      setFormFigmaApp(null); setFgClientOk(true);
+      await conectarFigma();
+    } catch (e: any) { setErro(e.message); } finally { setBusy(false); }
   }
   async function salvarConta() {
     if (!formConta) return;
@@ -181,12 +205,14 @@ export default function ToolsConectores({ user }: { user: User }) {
         <span className="tls-spacer" />
         {admin && <button className="btn-primary" onClick={() => novaConta('github')}>+ GitHub</button>}
         {admin && <button className="btn-primary" onClick={() => novaConta('cloudflare')}>+ Cloudflare</button>}
+        {admin && <button className="btn-primary" onClick={conectarFigma}>+ Figma</button>}
         {admin && <button className="btn-primary" onClick={() => novaConta('google-cloud')}>+ Google Cloud</button>}
         <button className="btn-primary" onClick={novoCat}>+ Outro</button>
       </div>
       <p className="muted small">
         <b>GitHub</b>: cada conta vira um MCP oficial em toda sessão (repos, issues, PRs, código).
         <b> Cloudflare</b>: conector simples, o Claude chama a API (Pages, DNS, Workers, R2, D1…) por um proxy local do Orion que injeta o token; o token nunca entra na sessão.
+        <b> Figma</b>: OAuth (sem token colado), vira o MCP oficial do Figma (arquivos, componentes, bibliotecas); renova sozinho.
         <b> Google Cloud</b>: conector simples, mesma ideia da Cloudflare, mas com chave de service account (JSON); o Orion assina o acesso e injeta o Bearer, a chave nunca entra na sessão.
         <b> Hostinger</b>: um token vira os MCPs oficiais (DNS, domínios, VPS, hosting, WordPress, billing).
         <b> Outros</b>: MCPs, tools e skills anotados à mão (o que é, permissões, link); o Claude também pode cadastrar via API.
@@ -232,6 +258,23 @@ export default function ToolsConectores({ user }: { user: User }) {
           <div className="tls-form-actions">
             <button className="btn-primary" onClick={salvarConta} disabled={busy || !podeSalvarConta}>{busy ? 'Validando…' : formConta.id ? 'Salvar' : 'Conectar'}</button>
             <button onClick={() => setFormConta(null)} disabled={busy}>Cancelar</button>
+          </div>
+        </div>
+      )}
+
+      {formFigmaApp !== null && (
+        <div className="tls-form">
+          <div className="tls-sec-head"><h2 style={{ fontSize: 14 }}>App OAuth do Figma (uma vez só)</h2></div>
+          <p className="muted small">Client ID e Client Secret do app OAuth criado em figma.com/developers/apps (redirect: https://orion.bayerl.cloud/conector/figma/oauth/callback). Depois de salvar, o browser já vai pro Figma autorizar.</p>
+          <label>Client ID
+            <input value={formFigmaApp.client_id} onChange={e => setFormFigmaApp(f => f && ({ ...f, client_id: e.target.value }))} autoFocus />
+          </label>
+          <label>Client Secret
+            <input type="password" value={formFigmaApp.client_secret} onChange={e => setFormFigmaApp(f => f && ({ ...f, client_secret: e.target.value }))} autoComplete="off" />
+          </label>
+          <div className="tls-form-actions">
+            <button className="btn-primary" onClick={salvarFigmaApp} disabled={busy || !formFigmaApp.client_id.trim() || !formFigmaApp.client_secret.trim()}>{busy ? 'Salvando…' : 'Salvar e autorizar'}</button>
+            <button onClick={() => setFormFigmaApp(null)} disabled={busy}>Cancelar</button>
           </div>
         </div>
       )}

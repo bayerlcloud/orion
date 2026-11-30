@@ -22,6 +22,8 @@ export const KEYS = {
   defaultModel: 'claude_default_model',
   taskBudgetTokens: 'claude_task_budget_tokens',
   hostingerToken: 'hostinger_api_token',
+  figmaClientId: 'figma_client_id',
+  figmaClientSecret: 'figma_client_secret',
   /** Piloto Laya (docs/plans/2026-10-07-piloto-laya-triagem.md): liga/desliga o hook de triagem sem deploy. */
   layaAtivo: 'laya_ativo',
   /** Token Bearer do conector MCP público (/mcp), pra adicionar o Orion em claude.ai > Conectores. */

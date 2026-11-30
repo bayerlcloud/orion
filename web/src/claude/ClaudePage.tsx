@@ -808,7 +808,7 @@ export default function ClaudePage() {
 
   return (
     <div className={`cc ${sideHidden ? 'is-side-hidden' : ''}`}>
-      <Sidebar tabOrder={tabs.map(t => t.id)} onMoveTab={moveTab} sessions={summaries} meId={meId} usage={usage} modelAttribution={modelAttribution} activeId={activeId} loading={sessionsLoading} folders={groups} onSelect={open} onNew={newSession} onRename={renameSession} onArchive={archiveSession} onDelete={deleteSession} onPin={pinSession}
+      <Sidebar tabOrder={tabs.map(t => t.id)} onMoveTab={moveTab} sessions={summaries} meId={meId} isAdmin={role === 'owner'} usage={usage} modelAttribution={modelAttribution} activeId={activeId} loading={sessionsLoading} folders={groups} onSelect={open} onNew={newSession} onRename={renameSession} onArchive={archiveSession} onDelete={deleteSession} onPin={pinSession}
         onCreateGroup={createGroup} onRenameGroup={renameGroup} onDeleteGroup={deleteGroup} onMoveToGroup={moveToGroup} />
       <main className="cc-main">
         <div className="cc-tabs">

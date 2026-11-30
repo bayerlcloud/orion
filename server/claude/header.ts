@@ -32,6 +32,8 @@ export type SessionHeader = {
   github?: { nome: string; login: string; email?: string; notes: string }[] | null;
   /** Contas Cloudflare da aba Tools (conector simples): nome, URL do proxy local, account id e o que vive em cada uma. */
   cloudflare?: { nome: string; url: string; account_id: string; account_name?: string; email?: string; notes: string }[] | null;
+  /** Contas Figma da aba Tools (OAuth): nome do MCP e o que vive em cada uma. */
+  figma?: { nome: string; email?: string; notes: string }[] | null;
   /** Contas Google Cloud da aba Tools (conector simples): nome, URL do proxy local, projeto e o que vive em cada uma. */
   googleCloud?: { nome: string; url: string; project_id: string; client_email?: string; email?: string; notes: string }[] | null;
   /** Evolution API (WhatsApp) como conector simples: URL do proxy local e servidor real. */
@@ -72,6 +74,10 @@ export function buildSystemAppend(h: SessionHeader): string {
   if (h.cloudflare?.length) {
     lines.push('', 'Contas Cloudflare conectadas (conector simples, não é MCP): chame a API v4 da Cloudflare com curl na URL da conta + caminho da API, SEM token; o Orion injeta a autenticação e devolve o JSON da Cloudflare. Ex.: curl <url>/accounts/<account>/pages/projects. Corpo em JSON com -H "Content-Type: application/json". Apagar zona ou projeto Pages inteiro é bloqueado.');
     for (const c of h.cloudflare) lines.push(`- ${c.nome}: ${c.url} (account ${c.account_id}${c.email?.trim() ? `, e-mail ${c.email.trim()}` : ''})${c.notes.trim() ? `: ${c.notes.trim()}` : ''}`);
+  }
+  if (h.figma?.length) {
+    lines.push('', 'Contas Figma conectadas (OAuth; cada uma é um MCP remoto, tools mcp__<nome>__*): acesso a arquivos, componentes e bibliotecas do Figma. Convite da conta precisa existir no arquivo do cliente.');
+    for (const f of h.figma) lines.push(`- ${f.nome}${f.email?.trim() ? ` (${f.email.trim()})` : ''}${f.notes.trim() ? `: ${f.notes.trim()}` : ''}`);
   }
   if (h.googleCloud?.length) {
     lines.push('', 'Contas Google Cloud conectadas (conector simples, não é MCP): chame qualquer API do Google (compute, storage, run, cloudresourcemanager...) com curl na URL da conta + host da API + caminho, SEM credencial; o Orion assina o JWT da service account, troca por access token e injeta o Bearer. Ex.: curl <url>/cloudresourcemanager.googleapis.com/v1/projects/<project_id>. Corpo em JSON com -H "Content-Type: application/json". Apagar projeto ou organização inteira é bloqueado.');
