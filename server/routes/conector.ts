@@ -16,7 +16,7 @@ const CF_API = 'https://api.cloudflare.com/client/v4';
 const FIGMA_MCP_URL = 'https://mcp.figma.com/mcp';
 const FIGMA_AUTHORIZE_URL = 'https://www.figma.com/oauth';
 const FIGMA_REDIRECT_URI = 'https://orion.bayerl.cloud/conector/figma/oauth/callback';
-const FIGMA_SCOPE = 'current_user:read,file_content:read,file_metadata:read,library_content:read,team_library_content:read';
+const FIGMA_SCOPE = 'current_user:read,file_content:read,file_metadata:read,library_content:read,team_library_content:read,mcp:connect';
 const FIGMA_STATE_COOKIE = 'figma_oauth_state';
 
 /** Garante um access_token válido para a conta: se faltar <60s para expirar, renova e persiste antes de usar. */
