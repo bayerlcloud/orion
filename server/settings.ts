@@ -21,6 +21,8 @@ export const KEYS = {
   defaultModel: 'claude_default_model',
   taskBudgetTokens: 'claude_task_budget_tokens',
   hostingerToken: 'hostinger_api_token',
+  figmaClientId: 'figma_client_id',
+  figmaClientSecret: 'figma_client_secret',
 } as const;
 
 /** Token de `claude setup-token`: começa com sk-ant- e é longo. Só validação de forma. */
