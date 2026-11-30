@@ -400,6 +400,9 @@ export default function Composer({ onSend, onStop, running, mode, onMode, effort
   // `draftsRef`, não no estado. Atualizar só o estado deixava a % congelada pra sempre (30/11/2026).
   function mudarAnexo(id: string, mudanca: Partial<Pending>) {
     setAttachments(prev => prev.map(a => a.id === id ? { ...a, ...mudanca } : a));
+    // O ref muda já, sem esperar o render: um Enter que aguardava este upload lê o anexo logo em
+    // seguida e, sem `uploaded`, subia o mesmo arquivo de novo (dobrava a espera).
+    attachmentsRef.current = attachmentsRef.current.map(a => a.id === id ? { ...a, ...mudanca } : a);
     for (const [sid, d] of draftsRef.current) {
       if (!d.attachments.some(a => a.id === id)) continue;
       d.attachments = d.attachments.map(a => a.id === id ? { ...a, ...mudanca } : a);
