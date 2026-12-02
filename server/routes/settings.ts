@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { randomBytes } from 'node:crypto';
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import { KEYS, claudeTokenKey, deleteSetting, ensureSettingsTable, getActiveClaudeSlot, getOrCreateMcpToken, getSetting, looksLikeClaudeToken, maskToken, resolveClaudeToken, sdkEnv, setSetting, type ClaudeSlot } from '../settings.js';
+import { KEYS, claudeSlotKind, claudeTokenKey, deleteSetting, ensureSettingsTable, getActiveClaudeSlot, getOrCreateMcpToken, getSetting, looksLikeClaudeToken, maskToken, resolveClaudeToken, sdkEnv, setSetting, type ClaudeSlot } from '../settings.js';
 import { looksLikeAuthCode } from '../claude/loginParse.js';
 import { LoginFlow } from '../claude/login.js';
 import { readClaudeCredentials, credentialsPath, configDirFor } from '../claude/credentialsFile.js';
@@ -9,15 +9,22 @@ import { mkdir, unlink } from 'node:fs/promises';
 import { dbUrlKey, ehDbUrl } from '../dbBackup.js';
 
 function slotDe(v: unknown): ClaudeSlot {
-  return v === 'b' ? 'b' : 'a';
+  return v === 'b' || v === 'c' || v === 'd' ? v : 'a';
+}
+
+/** Só A/B fazem login OAuth pelo navegador; C/D são chave de API colada, sem fluxo de login. */
+function exigeOauth(slot: ClaudeSlot, reply: { code: (n: number) => { send: (b: unknown) => unknown } }): boolean {
+  if (claudeSlotKind(slot) === 'oauth') return true;
+  reply.code(400).send({ error: `conta ${slot.toUpperCase()} usa chave de API colada, sem login pelo navegador` });
+  return false;
 }
 
 export async function settingsRoutes(app: FastifyInstance) {
   await ensureSettingsTable(app.pool);
   // Teto antigo em US$ (claude_max_budget_usd) saiu do sistema: o orçamento agora é em tokens.
   await deleteSetting(app.pool, 'claude_max_budget_usd');
-  // Um fluxo de login por conta (A e B podem estar conectando ao mesmo tempo).
-  const flows: Record<ClaudeSlot, LoginFlow | null> = { a: null, b: null };
+  // Um fluxo de login por conta OAuth (A e B podem estar conectando ao mesmo tempo; C/D não logam).
+  const flows: Partial<Record<ClaudeSlot, LoginFlow | null>> = { a: null, b: null };
   const currentUser = { id: null as number | null };
 
   app.addHook('preHandler', async (req, reply) => {
@@ -27,11 +34,13 @@ export async function settingsRoutes(app: FastifyInstance) {
 
   async function contaInfo(slot: ClaudeSlot) {
     const token = await getSetting(app.pool, claudeTokenKey(slot));
-    // Duas formas de estar conectado: token estático (`claude setup-token`, salvo aqui no Postgres)
-    // ou sessão do login normal (`claude auth login`, vive em ~/.claude[-b]/.credentials.json e se
-    // renova sozinha — nunca copiada pra cá, ver claude/login.ts). Ambas fazem sdkEnv/turnEnv funcionarem.
-    const fileCreds = token ? null : await readClaudeCredentials(slot);
+    const oauth = claudeSlotKind(slot) === 'oauth';
+    // A/B: duas formas de estar conectado, token estático (`claude setup-token`, salvo aqui no
+    // Postgres) ou sessão do login normal (`claude auth login`, vive em ~/.claude[-b]/.credentials.json
+    // e se renova sozinha — nunca copiada pra cá, ver claude/login.ts). C/D: só a chave de API colada.
+    const fileCreds = oauth && !token ? await readClaudeCredentials(slot as 'a' | 'b') : null;
     return {
+      kind: oauth ? 'oauth' as const : 'apikey' as const,
       token_set: !!token || !!fileCreds,
       token_hint: maskToken(token),
       via: token ? 'token' : (fileCreds ? 'login' : null),
@@ -39,14 +48,15 @@ export async function settingsRoutes(app: FastifyInstance) {
   }
 
   app.get('/api/settings', async () => {
-    const [contaA, contaB, activeSlot, mode, model, budget] = await Promise.all([
-      contaInfo('a'), contaInfo('b'), getActiveClaudeSlot(app.pool),
+    const [contaA, contaB, contaC, contaD, activeSlot, mode, model, budget] = await Promise.all([
+      contaInfo('a'), contaInfo('b'), contaInfo('c'), contaInfo('d'), getActiveClaudeSlot(app.pool),
       getSetting(app.pool, KEYS.defaultMode), getSetting(app.pool, KEYS.defaultModel), getSetting(app.pool, KEYS.taskBudgetTokens)]);
     const { rows } = await app.pool.query('SELECT key, updated_at, u.name AS updated_by FROM settings s LEFT JOIN users u ON u.id = s.updated_by');
+    const linux_user = process.env.USER ?? null;
     return {
       claude: {
         active_slot: activeSlot,
-        accounts: { a: { ...contaA, linux_user: process.env.USER ?? null }, b: { ...contaB, linux_user: process.env.USER ?? null } },
+        accounts: { a: { ...contaA, linux_user }, b: { ...contaB, linux_user }, c: { ...contaC, linux_user }, d: { ...contaD, linux_user } },
       },
       defaults: { permission_mode: mode ?? 'acceptEdits', model: model ?? '', task_budget_tokens: budget ? Number(budget) : null },
       meta: rows,
@@ -75,8 +85,11 @@ export async function settingsRoutes(app: FastifyInstance) {
     const slot = slotDe(req.query?.slot);
     await deleteSetting(app.pool, claudeTokenKey(slot));
     // Se a conexão ativa era via `claude auth login` (sem token no Postgres), desconectar precisa
-    // também invalidar o arquivo de credenciais, senão sdkEnv(null) continuaria caindo nele.
-    try { await unlink(credentialsPath(slot)); } catch { /* não tinha arquivo (era conexão por token) — normal */ }
+    // também invalidar o arquivo de credenciais, senão sdkEnv(null) continuaria caindo nele. C/D não
+    // têm arquivo (só chave de API colada).
+    if (slot === 'a' || slot === 'b') {
+      try { await unlink(credentialsPath(slot)); } catch { /* não tinha arquivo (era conexão por token) — normal */ }
+    }
     app.log.info(`token do Claude (conta ${slot.toUpperCase()}) removido por ${req.user!.email}`);
     return { ok: true };
   });
@@ -108,15 +121,16 @@ export async function settingsRoutes(app: FastifyInstance) {
   /** Login pelo navegador, igual ao plugin: a Central roda `claude auth login --claudeai` na c3 e faz
    * a ponte (ver claude/login.ts pro porquê da troca do `setup-token`). Conta B usa `CLAUDE_CONFIG_DIR`
    * (configDirFor) pra guardar a sessão num diretório próprio, sem sobrescrever a conta A. */
-  app.post<{ Querystring: { slot?: string } }>('/api/settings/claude-login/start', async (req) => {
+  app.post<{ Querystring: { slot?: string } }>('/api/settings/claude-login/start', async (req, reply) => {
     const slot = slotDe(req.query?.slot);
+    if (!exigeOauth(slot, reply)) return;
     currentUser.id = req.user!.id;
     let flow = flows[slot];
     if (!flow || flow.state === 'done' || flow.state === 'error' || flow.state === 'idle') {
       if (slot === 'b') await mkdir(configDirFor('b'), { recursive: true });
       flow = new LoginFlow({
         configDir: slot === 'b' ? configDirFor('b') : undefined,
-        readCredentialsFallback: async () => (await readClaudeCredentials(slot))?.accessToken ?? null,
+        readCredentialsFallback: async () => (await readClaudeCredentials(slot as 'a' | 'b'))?.accessToken ?? null,
         onToken: async (token) => { await setSetting(app.pool, claudeTokenKey(slot), token, currentUser.id); app.log.info(`token do Claude (conta ${slot.toUpperCase()}) salvo pelo login no navegador`); },
         onFileAuth: async () => { app.log.info(`login do Claude (conta ${slot.toUpperCase()}) concluído via claude auth login (sessão no arquivo de credenciais, sem token estático)`); },
       });
