@@ -5,8 +5,10 @@ import DbBackupCard from './DbBackupCard';
 import ConfigClaude from './ConfigClaude';
 import { confirmar } from '../dialogo';
 
+type Slot = 'a' | 'b';
+type ContaClaude = { token_set: boolean; token_hint: string | null; via: 'token' | 'login' | null; linux_user: string | null };
 type Settings = {
-  claude: { token_set: boolean; token_hint: string | null; via: 'token' | 'login' | null; linux_user: string | null };
+  claude: { active_slot: Slot; accounts: { a: ContaClaude; b: ContaClaude } };
   defaults: { permission_mode: string; model: string; task_budget_tokens: number | null };
   meta: { key: string; updated_at: string; updated_by: string | null }[];
 };
@@ -15,17 +17,20 @@ type TestResult = { ok: boolean; model: string; reply: string; ms: number; error
 type Pessoa = { id: number; name: string; email: string; role: 'owner' | 'member'; sessions_private_default: boolean };
 type McpConnector = { url: string; token: string };
 
+const SLOTS: Slot[] = ['a', 'b'];
+const vazioPorSlot = <T,>(v: T): Record<Slot, T> => ({ a: v, b: v });
+
 export default function Config({ user }: { user: User }) {
   const [s, setS] = useState<Settings | null>(null);
-  const [token, setToken] = useState('');
+  const [token, setToken] = useState<Record<Slot, string>>(vazioPorSlot(''));
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
-  const [test, setTest] = useState<TestResult | null>(null);
+  const [test, setTest] = useState<Record<Slot, TestResult | null>>(vazioPorSlot(null));
   const [mode, setMode] = useState('acceptEdits');
   const [model, setModel] = useState('');
   const [budget, setBudget] = useState<number | null>(null);
-  const [login, setLogin] = useState<LoginSnap | null>(null);
-  const [code, setCode] = useState('');
+  const [login, setLogin] = useState<Record<Slot, LoginSnap | null>>(vazioPorSlot(null));
+  const [code, setCode] = useState<Record<Slot, string>>(vazioPorSlot(''));
   const [pessoas, setPessoas] = useState<Pessoa[] | null>(null);
   const [mcp, setMcp] = useState<McpConnector | null>(null);
   const [mcpMostrar, setMcpMostrar] = useState(false);
@@ -54,43 +59,57 @@ export default function Config({ user }: { user: User }) {
     catch (e: any) { setMsg(e.message); await loadPessoas(); }
   }
   async function loadLoginFlow() {
-    try {
-      const r = await api<LoginSnap>('/api/settings/claude-login');
-      if (r.state === 'awaiting_code' || r.state === 'exchanging' || r.state === 'starting') { setLogin(r); }
-    } catch { /* sem fluxo */ }
+    for (const slot of SLOTS) {
+      try {
+        const r = await api<LoginSnap>(`/api/settings/claude-login?slot=${slot}`);
+        if (r.state === 'awaiting_code' || r.state === 'exchanging' || r.state === 'starting') setLogin(l => ({ ...l, [slot]: r }));
+      } catch { /* sem fluxo */ }
+    }
   }
   useEffect(() => { void load(); void loadLoginFlow(); void loadPessoas(); void loadMcp(); }, []);
 
   if (user.role !== 'owner') return <div><h1>Configurações</h1><p className="muted">Só o admin vê esta página.</p></div>;
 
-  async function saveToken() {
-    setBusy(true); setMsg(''); setTest(null);
-    try { await api('/api/settings/claude-token', { method: 'PUT', body: JSON.stringify({ token }) }); setToken(''); setMsg('Token salvo. Ele vale para todas as sessões e para os agentes do Orion.'); await load(); }
-    catch (e: any) { setMsg(e.message); } finally { setBusy(false); }
-  }
-  async function removeToken() {
-    if (!(await confirmar('Remover o token? As sessões param de funcionar até colocar outro.', { perigo: true }))) return;
-    setBusy(true); try { await api('/api/settings/claude-token', { method: 'DELETE' }); setMsg('Token removido.'); await load(); } catch (e: any) { setMsg(e.message); } finally { setBusy(false); }
-  }
-  async function runTest() {
-    setBusy(true); setTest(null); setMsg('');
-    try { setTest(await api<TestResult>('/api/settings/claude-token/test', { method: 'POST' })); } catch (e: any) { setMsg(e.message); } finally { setBusy(false); }
-  }
-  function abrirLink(url: string | null) { if (url) window.open(url, '_blank', 'noopener'); }
-  async function startLogin() {
-    setBusy(true); setMsg(''); setTest(null); setCode('');
-    try { const r = await api<LoginSnap>('/api/settings/claude-login/start', { method: 'POST' }); setLogin(r); abrirLink(r.url); }
-    catch (e: any) { setMsg(e.message); } finally { setBusy(false); }
-  }
-  async function sendCode() {
-    setBusy(true); setMsg('');
+  async function saveToken(slot: Slot) {
+    setBusy(true); setMsg(''); setTest(t => ({ ...t, [slot]: null }));
     try {
-      const r = await api<LoginSnap>('/api/settings/claude-login/code', { method: 'POST', body: JSON.stringify({ code }) });
-      setLogin(r);
-      if (r.state === 'done') { setMsg('Conta conectada.'); setCode(''); await load(); }
+      await api(`/api/settings/claude-token?slot=${slot}`, { method: 'PUT', body: JSON.stringify({ token: token[slot] }) });
+      setToken(t => ({ ...t, [slot]: '' })); setMsg('Token salvo.'); await load();
     } catch (e: any) { setMsg(e.message); } finally { setBusy(false); }
   }
-  async function cancelLogin() { try { setLogin(await api<LoginSnap>('/api/settings/claude-login/cancel', { method: 'POST' })); } catch { /* ignora */ } }
+  async function removeToken(slot: Slot) {
+    if (!(await confirmar(`Remover a conexão da conta ${slot.toUpperCase()}? Se ela for a ativa, as sessões param de funcionar até trocar ou reconectar.`, { perigo: true }))) return;
+    setBusy(true);
+    try { await api(`/api/settings/claude-token?slot=${slot}`, { method: 'DELETE' }); setMsg('Conta desconectada.'); await load(); }
+    catch (e: any) { setMsg(e.message); } finally { setBusy(false); }
+  }
+  async function runTest(slot: Slot) {
+    setBusy(true); setTest(t => ({ ...t, [slot]: null })); setMsg('');
+    try { setTest(t => ({ ...t, [slot]: null })); const r = await api<TestResult>(`/api/settings/claude-token/test?slot=${slot}`, { method: 'POST' }); setTest(t => ({ ...t, [slot]: r })); }
+    catch (e: any) { setMsg(e.message); } finally { setBusy(false); }
+  }
+  function abrirLink(url: string | null) { if (url) window.open(url, '_blank', 'noopener'); }
+  async function startLogin(slot: Slot) {
+    setBusy(true); setMsg(''); setTest(t => ({ ...t, [slot]: null })); setCode(c => ({ ...c, [slot]: '' }));
+    try { const r = await api<LoginSnap>(`/api/settings/claude-login/start?slot=${slot}`, { method: 'POST' }); setLogin(l => ({ ...l, [slot]: r })); abrirLink(r.url); }
+    catch (e: any) { setMsg(e.message); } finally { setBusy(false); }
+  }
+  async function sendCode(slot: Slot) {
+    setBusy(true); setMsg('');
+    try {
+      const r = await api<LoginSnap>(`/api/settings/claude-login/code?slot=${slot}`, { method: 'POST', body: JSON.stringify({ code: code[slot] }) });
+      setLogin(l => ({ ...l, [slot]: r }));
+      if (r.state === 'done') { setMsg('Conta conectada.'); setCode(c => ({ ...c, [slot]: '' })); await load(); }
+    } catch (e: any) { setMsg(e.message); } finally { setBusy(false); }
+  }
+  async function cancelLogin(slot: Slot) {
+    try { const r = await api<LoginSnap>(`/api/settings/claude-login/cancel?slot=${slot}`, { method: 'POST' }); setLogin(l => ({ ...l, [slot]: r })); } catch { /* ignora */ }
+  }
+  async function trocarAtiva(slot: Slot) {
+    setBusy(true); setMsg('');
+    try { await api('/api/settings/claude-active', { method: 'PUT', body: JSON.stringify({ slot }) }); setMsg(`Conta ${slot.toUpperCase()} agora alimenta o Orion.`); await load(); }
+    catch (e: any) { setMsg(e.message); } finally { setBusy(false); }
+  }
   async function saveDefaults() {
     setBusy(true); setMsg('');
     try { await api('/api/settings/defaults', { method: 'PUT', body: JSON.stringify({ permission_mode: mode, model, task_budget_tokens: budget }) }); setMsg('Padrões salvos.'); await load(); }
@@ -103,49 +122,62 @@ export default function Config({ user }: { user: User }) {
       {msg && <div className="erro">{msg}</div>}
 
       <section className="cfg-box">
-        <h2>Conta Claude (Max 20x)</h2>
-        <p>Uma conta alimenta tudo: as sessões de todo mundo e os agentes do próprio Orion. O login fica no servidor, na Central, e nunca no navegador.</p>
-        <table><tbody>
-          <tr><th>situação</th><td>{s ? (
-            s.claude.via === 'login' ? 'conectado via login (percentual real de uso disponível)'
-            : s.claude.token_set ? <>token configurado <span className="mono">{s.claude.token_hint}</span></>
-            : 'sem token'
-          ) : '…'}</td></tr>
-          <tr><th>processo</th><td>usuário linux <span className="mono">{s?.claude.linux_user ?? '?'}</span> na c3</td></tr>
-        </tbody></table>
-        {(!login || login.state === 'idle' || login.state === 'error' || login.state === 'done') ? (
-          <div className="cfg-actions">
-            <button className="btn-primary" onClick={startLogin} disabled={busy}>{s?.claude.token_set ? 'Reconectar' : 'Conectar conta Claude'}</button>
-            {s?.claude.token_set && <button onClick={runTest} disabled={busy}>Testar conexão</button>}
-            {s?.claude.token_set && <button onClick={removeToken} disabled={busy}>Desconectar</button>}
-          </div>
-        ) : (
-          <div className="cfg-code-row">
-            <input value={code} onChange={e => setCode(e.target.value)} placeholder="cole aqui o código da página (Copiar código)" autoFocus autoComplete="one-time-code" name="claude-auth-code" spellCheck={false}
-              onKeyDown={e => { if (e.key === 'Enter' && code.trim()) void sendCode(); }} />
-            <button className="btn-primary" onClick={sendCode} disabled={busy || !code.trim() || login.state !== 'awaiting_code'}>{login.state === 'exchanging' ? 'Validando…' : 'Conectar'}</button>
-            <button onClick={() => abrirLink(login.url)} disabled={!login.url} title="Reabrir a página de autorização">reabrir link</button>
-            <button onClick={cancelLogin} disabled={busy}>cancelar</button>
-          </div>
-        )}
-        {login && login.state === 'error' && <div className="cfg-test is-bad">Não deu: <span className="mono">{login.error}</span></div>}
-        {login && login.state === 'done' && <div className="cfg-test">Conectado.</div>}
-        {test && (
-          <div className={`cfg-test ${test.ok ? '' : 'is-bad'}`}>
-            {test.ok
-              ? <>Funcionou. Modelo <span className="mono">{test.model}</span>, resposta "{test.reply}", {test.ms} ms.</>
-              : <>Falhou: <span className="mono">{test.error}</span></>}
-          </div>
-        )}
-
-        <details className="cfg-details">
-          <summary>Ou colar um token gerado no terminal</summary>
-          <p className="muted small">No Mac: <span className="mono">claude setup-token</span>. Cole o resultado aqui.</p>
-          <label>token
-            <input type="password" value={token} onChange={e => setToken(e.target.value)} placeholder="sk-ant-…" autoComplete="off" />
-          </label>
-          <div className="cfg-actions"><button onClick={saveToken} disabled={busy || !token.trim()}>Salvar token</button></div>
-        </details>
+        <h2>Contas Claude (Max 20x)</h2>
+        <p>Até duas contas conectadas; só a <b>ativa</b> alimenta as sessões de todo mundo e os agentes do próprio Orion. O login fica no servidor, na Central, e nunca no navegador.</p>
+        {SLOTS.map(slot => {
+          const conta = s?.claude.accounts[slot];
+          const ativa = s?.claude.active_slot === slot;
+          const lg = login[slot];
+          const tst = test[slot];
+          return (
+            <div key={slot} className="cfg-conta-claude">
+              <div className="cfg-conta-claude-head">
+                <h3>Conta {slot.toUpperCase()}{ativa && <span className="cfg-badge-ativa">ativa</span>}</h3>
+                {conta?.token_set && !ativa && <button onClick={() => void trocarAtiva(slot)} disabled={busy}>Usar esta conta</button>}
+              </div>
+              <table><tbody>
+                <tr><th>situação</th><td>{conta ? (
+                  conta.via === 'login' ? 'conectada via login (percentual real de uso disponível)'
+                  : conta.token_set ? <>token configurado <span className="mono">{conta.token_hint}</span></>
+                  : 'não conectada'
+                ) : '…'}</td></tr>
+                <tr><th>processo</th><td>usuário linux <span className="mono">{conta?.linux_user ?? '?'}</span> na c3</td></tr>
+              </tbody></table>
+              {(!lg || lg.state === 'idle' || lg.state === 'error' || lg.state === 'done') ? (
+                <div className="cfg-actions">
+                  <button className="btn-primary" onClick={() => void startLogin(slot)} disabled={busy}>{conta?.token_set ? 'Reconectar' : `Conectar conta ${slot.toUpperCase()}`}</button>
+                  {conta?.token_set && <button onClick={() => void runTest(slot)} disabled={busy}>Testar conexão</button>}
+                  {conta?.token_set && <button onClick={() => void removeToken(slot)} disabled={busy}>Desconectar</button>}
+                </div>
+              ) : (
+                <div className="cfg-code-row">
+                  <input value={code[slot]} onChange={e => setCode(c => ({ ...c, [slot]: e.target.value }))} placeholder="cole aqui o código da página (Copiar código)" autoFocus autoComplete="one-time-code" name={`claude-auth-code-${slot}`} spellCheck={false}
+                    onKeyDown={e => { if (e.key === 'Enter' && code[slot].trim()) void sendCode(slot); }} />
+                  <button className="btn-primary" onClick={() => void sendCode(slot)} disabled={busy || !code[slot].trim() || lg.state !== 'awaiting_code'}>{lg.state === 'exchanging' ? 'Validando…' : 'Conectar'}</button>
+                  <button onClick={() => abrirLink(lg.url)} disabled={!lg.url} title="Reabrir a página de autorização">reabrir link</button>
+                  <button onClick={() => void cancelLogin(slot)} disabled={busy}>cancelar</button>
+                </div>
+              )}
+              {lg && lg.state === 'error' && <div className="cfg-test is-bad">Não deu: <span className="mono">{lg.error}</span></div>}
+              {lg && lg.state === 'done' && <div className="cfg-test">Conectada.</div>}
+              {tst && (
+                <div className={`cfg-test ${tst.ok ? '' : 'is-bad'}`}>
+                  {tst.ok
+                    ? <>Funcionou. Modelo <span className="mono">{tst.model}</span>, resposta "{tst.reply}", {tst.ms} ms.</>
+                    : <>Falhou: <span className="mono">{tst.error}</span></>}
+                </div>
+              )}
+              <details className="cfg-details">
+                <summary>Ou colar um token gerado no terminal</summary>
+                <p className="muted small">No Mac: <span className="mono">claude setup-token</span>. Cole o resultado aqui.</p>
+                <label>token
+                  <input type="password" value={token[slot]} onChange={e => setToken(t => ({ ...t, [slot]: e.target.value }))} placeholder="sk-ant-…" autoComplete="off" />
+                </label>
+                <div className="cfg-actions"><button onClick={() => void saveToken(slot)} disabled={busy || !token[slot].trim()}>Salvar token</button></div>
+              </details>
+            </div>
+          );
+        })}
       </section>
 
       <DeployCard />

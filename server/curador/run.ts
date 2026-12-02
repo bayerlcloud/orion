@@ -9,7 +9,7 @@
  */
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { createPool } from '../db.js';
-import { KEYS, ensureSettingsTable, getSetting, sdkEnv } from '../settings.js';
+import { ensureSettingsTable, resolveActiveClaudeToken, sdkEnv } from '../settings.js';
 import { ensureCuradoriaTable } from './proposals.js';
 import { curadoriaServer, precisaCuradoria, type CuradorStats } from './tools.js';
 import { extrairDoDia } from './extrator.js';
@@ -33,7 +33,7 @@ async function main() {
   const pool = createPool();
   await ensureSettingsTable(pool);
   await ensureCuradoriaTable(pool);
-  const env = sdkEnv(await getSetting(pool, KEYS.claudeToken));
+  const env = sdkEnv(await resolveActiveClaudeToken(pool));
 
   // Extrator primeiro (memória v3): lê os turnos do dia e grava fatos; o curador cura em seguida.
   try {

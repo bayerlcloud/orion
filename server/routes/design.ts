@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { KEYS, getSetting } from '../settings.js';
+import { resolveActiveClaudeToken } from '../settings.js';
 import { gerarOuAjustarDesign, limparGerandoPreso, type DesignQuery } from '../design/gerar.js';
 
 export function podeApagar(user: { id: number; role: string }, design: { user_id: number }): boolean {
@@ -36,7 +36,7 @@ export async function designRoutes(app: FastifyInstance) {
       [req.user!.id, tema.slice(0, 60), tema, req.body?.project_id ?? null],
     );
     const id = rows[0].id;
-    void getSetting(app.pool, KEYS.claudeToken)
+    void resolveActiveClaudeToken(app.pool)
       .then(tk => gerarOuAjustarDesign(query, id, null, tk))
       .catch(e => app.log.error(e, 'falha ao disparar geração do design'));
     return { id };
@@ -66,7 +66,7 @@ export async function designRoutes(app: FastifyInstance) {
     const estado = await marcarGerandoSeLivre(query, id);
     if (estado === 'inexistente') return reply.code(404).send({ error: 'não existe' });
     if (estado === 'ocupado') return reply.code(409).send({ error: 'já está gerando' });
-    const tk = await getSetting(app.pool, KEYS.claudeToken);
+    const tk = await resolveActiveClaudeToken(app.pool);
     void gerarOuAjustarDesign(query, id, instrucao, tk).catch(e => app.log.error(e, 'falha ao disparar ajuste do design'));
     return { ok: true };
   });

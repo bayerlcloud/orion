@@ -3,19 +3,29 @@ import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
+export type ClaudeSlot = 'a' | 'b';
+
 /** Onde o `claude` CLI guarda a sessão de login interativo (`claude auth login`), diferente do
- * token estático de `claude setup-token` (esse fica só no Postgres, via server/settings.ts). */
-export function credentialsPath(): string {
-  return join(homedir(), '.claude', '.credentials.json');
+ * token estático de `claude setup-token` (esse fica só no Postgres, via server/settings.ts).
+ * Conta B (segunda conta, ver server/settings.ts) usa um diretório de config próprio
+ * (`~/.claude-b`), passado ao CLI via `CLAUDE_CONFIG_DIR` no login (claude/login.ts), pra não
+ * sobrescrever a credencial da conta A. */
+export function credentialsPath(slot: ClaudeSlot = 'a'): string {
+  return slot === 'b' ? join(homedir(), '.claude-b', '.credentials.json') : join(homedir(), '.claude', '.credentials.json');
+}
+
+/** Diretório de config do CLI para a conta B (`CLAUDE_CONFIG_DIR` no login, ver claude/login.ts). */
+export function configDirFor(slot: ClaudeSlot): string {
+  return slot === 'b' ? join(homedir(), '.claude-b') : join(homedir(), '.claude');
 }
 
 export type ClaudeCredentials = { accessToken: string; refreshToken?: string; expiresAt?: number; scopes?: string[] };
 
 /** Lê e valida a estrutura `claudeAiOauth` do arquivo de credenciais do CLI. null se ausente/inválido —
  * nunca lança, quem chama decide o que fazer na ausência (ex.: cair para o token manual). */
-export async function readClaudeCredentials(): Promise<ClaudeCredentials | null> {
+export async function readClaudeCredentials(slot: ClaudeSlot = 'a'): Promise<ClaudeCredentials | null> {
   try {
-    const raw = await readFile(credentialsPath(), 'utf8');
+    const raw = await readFile(credentialsPath(slot), 'utf8');
     const d = JSON.parse(raw);
     const oauth = d?.claudeAiOauth;
     if (!oauth || typeof oauth.accessToken !== 'string' || !oauth.accessToken) return null;
@@ -41,8 +51,8 @@ export async function readClaudeCredentials(): Promise<ClaudeCredentials | null>
  * `refreshToken` de algum lugar — mas por segurança nunca lança, só devolve sem fazer nada). Escrita
  * atômica (arquivo temp + rename), mesmo padrão de `server/claude/permissionRules.ts`.
  */
-async function persistRefreshedTokens(tokens: { accessToken: string; refreshToken?: string; expiresAt?: number }): Promise<void> {
-  const filePath = credentialsPath();
+async function persistRefreshedTokens(tokens: { accessToken: string; refreshToken?: string; expiresAt?: number }, slot: ClaudeSlot = 'a'): Promise<void> {
+  const filePath = credentialsPath(slot);
   let raw: any;
   try {
     raw = JSON.parse(await readFile(filePath, 'utf8'));
@@ -128,13 +138,14 @@ export async function refreshAccessToken(
  * (gasto em dólar dividido por um teto arbitrário), sem nenhuma indicação visual de que não é o dado
  * real — daí a tela parecer "descalibrada" (achado ao vivo, 29/09/2026, ver PARIDADE.md).
  */
-export async function getValidAccessToken(opts: { fetchImpl?: FetchLike; now?: () => number } = {}): Promise<string | null> {
-  const creds = await readClaudeCredentials();
+export async function getValidAccessToken(opts: { fetchImpl?: FetchLike; now?: () => number; slot?: ClaudeSlot } = {}): Promise<string | null> {
+  const slot = opts.slot ?? 'a';
+  const creds = await readClaudeCredentials(slot);
   if (!creds) return null;
   const now = (opts.now ?? Date.now)();
   if (!isTokenExpired(creds.expiresAt, now)) return creds.accessToken;
   const refreshed = await refreshAccessToken(creds, opts);
   if (!refreshed) return null;
-  await persistRefreshedTokens(refreshed);
+  await persistRefreshedTokens(refreshed, slot);
   return refreshed.accessToken;
 }
