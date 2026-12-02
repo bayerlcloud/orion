@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { contextoFinal, deveCompactar, PAUSA_S, COMPACTAR_PROMPT } from '../server/claude/compactaNaVolta';
+import { contextoFinal, deveCompactar, pausaDoCache, PAUSA_S, PAUSA_1H_S, COMPACTAR_PROMPT } from '../server/claude/compactaNaVolta';
 import { Runner, type Store } from '../server/claude/runner';
 import { fakeQuente } from './helpers/sdkFalso';
 
@@ -14,6 +14,14 @@ describe('compactar ao voltar de pausa', () => {
     expect(deveCompactar({ ...base, ctx: 249_999 })).toBe(false);
     expect(deveCompactar({ ...base, paradoS: PAUSA_S - 1 })).toBe(false);
     expect(deveCompactar({ ...base, limite: 0 })).toBe(false);
+  });
+  it('a pausa segue o prazo do cache do turno: 5 min na API, 1 h na Max', () => {
+    expect(pausaDoCache({ cache_creation: { ephemeral_1h_input_tokens: 0 } })).toBe(PAUSA_S);
+    expect(pausaDoCache({ cache_creation: { ephemeral_1h_input_tokens: 900 } })).toBe(PAUSA_1H_S);
+    expect(pausaDoCache(null)).toBe(PAUSA_S);
+    // Max: 20 min de pausa NÃO compacta (cache de 1 h ainda quente); 56 min compacta
+    expect(deveCompactar({ ...base, paradoS: 1200, pausaS: PAUSA_1H_S })).toBe(false);
+    expect(deveCompactar({ ...base, paradoS: 3360, pausaS: PAUSA_1H_S })).toBe(true);
   });
   it('não compacta por comando de barra nem por aviso automático do Orion', () => {
     expect(deveCompactar({ ...base, texto: '[Danilo] /clear' })).toBe(false);
