@@ -5,6 +5,7 @@ import { KEYS, claudeSlotKind, claudeTokenKey, deleteSetting, ensureSettingsTabl
 import { looksLikeAuthCode } from '../claude/loginParse.js';
 import { LoginFlow } from '../claude/login.js';
 import { readClaudeCredentials, credentialsPath, configDirFor } from '../claude/credentialsFile.js';
+import { trocarContaAoVivo } from '../claude/trocaConta.js';
 import { mkdir, unlink } from 'node:fs/promises';
 import { dbUrlKey, ehDbUrl } from '../dbBackup.js';
 
@@ -67,9 +68,13 @@ export async function settingsRoutes(app: FastifyInstance) {
     const slot = slotDe(req.body?.slot);
     const info = await contaInfo(slot);
     if (!info.token_set) return reply.code(400).send({ error: `conta ${slot.toUpperCase()} ainda não está conectada` });
-    await setSetting(app.pool, KEYS.claudeActiveAccount, slot, req.user!.id);
-    app.log.info(`conta Claude ativa trocada para ${slot.toUpperCase()} por ${req.user!.email}`);
-    return { ok: true, active_slot: slot };
+    // Quem estiver com turno rodando agora (conta antiga) é parado, a troca aplica, e cada um reabre
+    // sozinho com um aviso do Orion — ver claude/trocaConta.ts pro porquê de precisar disso.
+    const retomadas = await trocarContaAoVivo(app.pool, app.motor, async () => {
+      await setSetting(app.pool, KEYS.claudeActiveAccount, slot, req.user!.id);
+    }, m => app.log.info(m));
+    app.log.info(`conta Claude ativa trocada para ${slot.toUpperCase()} por ${req.user!.email}${retomadas.length ? ` (${retomadas.length} sessão(ões) retomada(s))` : ''}`);
+    return { ok: true, active_slot: slot, sessoes_retomadas: retomadas.length };
   });
 
   app.put<{ Body: { token?: string }; Querystring: { slot?: string } }>('/api/settings/claude-token', async (req, reply) => {
