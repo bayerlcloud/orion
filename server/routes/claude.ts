@@ -421,18 +421,21 @@ export async function claudeRoutes(app: FastifyInstance) {
         WHERE updated_at > now() - interval '7 days'
         GROUP BY model`);
     // Conta ativa de chave de API (C/D): sem % real (a Anthropic não dá isso pra chave de API, só pra
-    // login OAuth — ver claude/realUsage.ts), então calcula o gasto estimado em USD a partir dos
-    // mesmos tokens já registrados, com o preço público por modelo (claude/pricing.ts). Nunca chama a
-    // Anthropic pra isso: é tudo local, não precisa de Admin API key (que a chave normal não tem acesso).
+    // login OAuth — ver claude/realUsage.ts), então calcula o gasto estimado em USD a partir do uso
+    // POR TURNO registrado com a conta que processou (claude_turn_usage, migration 018 — NUNCA
+    // claude_sessions.input_tokens/output_tokens: esses são cumulativos da sessão inteira, sem saber
+    // qual conta gerou cada pedaço, e misturariam com uso antigo da conta de login). Preço público por
+    // modelo em claude/pricing.ts; nunca chama a Anthropic pra isso, não precisa de Admin API key.
     let cost_usd: { usd_5h: number; usd_7d: number; budget_weekly: number | null } | null = null;
-    if (claudeSlotKind(await getActiveClaudeSlot(app.pool)) === 'apikey') {
+    const activeSlot = await getActiveClaudeSlot(app.pool);
+    if (claudeSlotKind(activeSlot) === 'apikey') {
       const { rows: porModelo } = await app.pool.query(
         `SELECT model,
-                COALESCE(SUM(input_tokens) FILTER (WHERE updated_at > now() - interval '5 hours'), 0) AS in_5h,
-                COALESCE(SUM(output_tokens) FILTER (WHERE updated_at > now() - interval '5 hours'), 0) AS out_5h,
-                COALESCE(SUM(input_tokens) FILTER (WHERE updated_at > now() - interval '7 days'), 0) AS in_7d,
-                COALESCE(SUM(output_tokens) FILTER (WHERE updated_at > now() - interval '7 days'), 0) AS out_7d
-           FROM claude_sessions GROUP BY model`);
+                COALESCE(SUM(input_tokens) FILTER (WHERE created_at > now() - interval '5 hours'), 0) AS in_5h,
+                COALESCE(SUM(output_tokens) FILTER (WHERE created_at > now() - interval '5 hours'), 0) AS out_5h,
+                COALESCE(SUM(input_tokens) FILTER (WHERE created_at > now() - interval '7 days'), 0) AS in_7d,
+                COALESCE(SUM(output_tokens) FILTER (WHERE created_at > now() - interval '7 days'), 0) AS out_7d
+           FROM claude_turn_usage WHERE slot = $1 GROUP BY model`, [activeSlot]);
       const budgetRaw = await getSetting(app.pool, KEYS.usdBudgetWeekly);
       cost_usd = {
         usd_5h: custoTotalUsd(porModelo.map(r => ({ model: r.model, inputTokens: Number(r.in_5h), outputTokens: Number(r.out_5h) }))),

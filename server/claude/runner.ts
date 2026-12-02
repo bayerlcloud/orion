@@ -66,7 +66,11 @@ export type Decision = 'allow' | 'allow_always' | 'deny' | 'answer' | 'timeout';
 
 export interface Store {
   appendEvent(sessionId: string, type: string, payload: unknown): Promise<void>;
-  updateSession(sessionId: string, patch: { status?: SessionStatus; tokens?: { input: number; output: number }; turns?: number; lastError?: string | null; model?: string | null }): Promise<void>;
+  updateSession(sessionId: string, patch: {
+    status?: SessionStatus; tokens?: { input: number; output: number }; turns?: number; lastError?: string | null; model?: string | null;
+    /** Conta ativa e modelo real deste lote de tokens (ver TurnParams.claudeSlot) — grava claude_turn_usage junto do incremento. */
+    claudeSlot?: string | null; turnModel?: string | null;
+  }): Promise<void>;
   createApproval(a: { id: string; sessionId: string; toolName: string; input: unknown }): Promise<void>;
   decideApproval(id: string, decision: Decision, decidedBy: number | null): Promise<void>;
   /** Há "liberar root" humano nesta sessão dentro do prazo (policy.ts ROOT_LIBERADO_HORAS)? Opcional: sem ele, root sempre pergunta. */
@@ -152,6 +156,10 @@ export type TurnParams = {
   ganchos?: { antes?: () => Promise<void>; depois?: (ok: boolean) => Promise<void>; publicador?: unknown };
   /** Piloto Laya (layaHook.ts), montado em routes/claude.ts (precisa de app.pool, que o Runner não tem). Ausente = sem triagem. */
   layaHook?: HookCallback;
+  /** Conta Claude ('a'|'b'|'c'|'d', server/settings.ts) ativa quando este turno foi montado — grava
+   * o uso por conta (claude_turn_usage) pra calcular gasto em USD só da chave de API, sem misturar
+   * com o uso histórico da conta de login (ver claude/pricing.ts). */
+  claudeSlot?: string;
 };
 
 /**
@@ -233,6 +241,8 @@ type Ciclo = {
   fim: null | { tipo: 'interrupted' | 'error'; msg: string };
   partialText: string; partialThinking: string;
   tarefasFundo: number;
+  /** Id real do modelo que respondeu (de `system`/`init`, ver `m.model`) — usado pra precificar o uso por conta (claude/pricing.ts). */
+  modelReal?: string;
   quenteTimer: NodeJS.Timeout | null;
   rearmarWatchdog: () => void;
   pararWatchdog: () => void;
@@ -677,6 +687,7 @@ export class Runner {
           continue;
         }
         if (m.type === 'system' && m.subtype === 'init') {
+          c.modelReal = m.model;
           await this.deps.store.updateSession(id, { model: m.model });
           // Lista real de comandos de barra (/clear, /compact, skills, comandos de projeto em
           // .claude/commands/*.md, etc.) — só existe depois que a Query começou; um fake de teste sem
@@ -792,7 +803,7 @@ export class Runner {
     const ok = c.fim ? false : c.ok;
     const status: SessionStatus = c.fim ? (c.fim.tipo === 'interrupted' ? 'idle' : 'error') : (ok ? 'idle' : 'error');
     const lastError = c.fim ? c.fim.msg : (ok ? null : (l.stderr.slice(-3).join('\n') || 'erro'));
-    await this.setStatus(id, status, { tokens: c.tokens, turns: c.turns, lastError });
+    await this.setStatus(id, status, { tokens: c.tokens, turns: c.turns, lastError, claudeSlot: c.p.claudeSlot ?? null, turnModel: c.modelReal ?? c.p.model ?? null });
     this.emit(id, { type: 'turn_end', turns: c.turns, ok });
     c.sucesso = ok;
     this.semaforo.soltar();

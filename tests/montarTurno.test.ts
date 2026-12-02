@@ -56,6 +56,7 @@ describe('montarTurno', () => {
     expect(p.isNew).toBe(false);
     expect(p.permissionMode).toBe('acceptEdits');
     expect(p.effort).toBe('medium');
+    expect(p.claudeSlot).toBe('a'); // settings sem linha nenhuma: cai no padrão (conta A)
     expect(Object.keys(p.mcpServers ?? {})).toEqual(['orion-memory', 'orion-root', 'orion-senhas', 'orion-publicar']);
     expect(p.ganchos?.publicador).toBeTruthy();
     expect(p.systemAppend).toContain('Projeto X');
