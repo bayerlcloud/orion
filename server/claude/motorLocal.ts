@@ -4,6 +4,7 @@ import type { Decision, LiveEvent, Runner, SessionStatus, TurnParams } from './r
 import type { FilaIntegracao } from '../integracao/fila.js';
 import { montarTurno, type PedidoTurno } from './montarTurno.js';
 import type { CampoAoVivo, Motor } from './motor.js';
+import { deveCompactar, limiteCompactacao, ultimoContexto } from './compactaNaVolta.js';
 
 /**
  * Motor no mesmo processo do Runner (ORION_RUNNER ausente ou 'local'): delega 1:1. É exatamente o
@@ -20,6 +21,12 @@ export class MotorLocal implements Motor {
     const { runner, pool, fila, log } = this.d;
     const params = await montarTurno(pool, fila, o, { registrar: (texto) => { runner.aviso(o.sessionId, texto); }, log });
     if (o.avisoPasta) runner.aviso(o.sessionId, o.avisoPasta);
+    const limite = limiteCompactacao();
+    if (limite && !o.isNew && runner.status(o.sessionId) === 'idle') {
+      const u = await ultimoContexto(pool, o.sessionId).catch(() => null);
+      const texto = typeof o.prompt === 'string' ? o.prompt : o.prompt.text;
+      if (u && deveCompactar({ ctx: u.ctx, paradoS: (Date.now() - u.fim) / 1000, texto, limite })) params.compactarAntes = true;
+    }
     if (!o.isNew) {
       // Duas sessões da mesma pessoa no projeto dividem a worktree dela: avisa quando a outra está rodando.
       const { rows: paralelas } = await pool.query<{ title: string }>(

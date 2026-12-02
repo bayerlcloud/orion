@@ -46,7 +46,9 @@ export function donoDoRemote(url: string | null | undefined): string | null {
 // 26/11/2026: REVERTIDO para o padrão do CLI (paridade com o plugin, pedido do Danilo). Com a janela em 160k a
 // compactação passou de 2-3/dia para 162/dia (uma sessão compactou 108x em 70 turnos), cada uma perdendo contexto e
 // cuspindo "This session is being continued…" na conversa. O custo por mensagem volta a ser o do plugin.
-export const ENV_LEVE: Record<string, string> = {};
+// 02/12/2026: só o modelo dos subagentes (Haiku). Exploração de código e buscas não precisam do modelo grande, e cada subagente
+// relê seu próprio contexto; a compactação do CLI continua no padrão. `_FORCE` não: agente com modelo escolhido por quem o criou vale.
+export const ENV_LEVE: Record<string, string> = { CLAUDE_CODE_SUBAGENT_MODEL: 'haiku' };
 export function envLeve(env: Record<string, string>): Record<string, string> {
   return { ...env, ...ENV_LEVE };
 }

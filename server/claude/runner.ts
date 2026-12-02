@@ -1,3 +1,4 @@
+import { COMPACTAR_PROMPT } from './compactaNaVolta.js';
 import { randomUUID } from 'node:crypto';
 import { makePolicyHook, type BackupFn } from './policy.js';
 import type { HookCallback } from '@anthropic-ai/claude-agent-sdk';
@@ -154,6 +155,10 @@ export type TurnParams = {
   backupSql?: BackupFn;
   /** Integração por turno (server/integracao/turno.ts): antes do SDK e no fim do turno (ok = terminou sem erro). */
   ganchos?: { antes?: () => Promise<void>; depois?: (ok: boolean) => Promise<void>; publicador?: unknown };
+  /** Compactar antes de responder (volta de pausa com contexto grande, ver compactaNaVolta.ts): o runner roda `/compact` primeiro e deixa esta mensagem na fila. */
+  compactarAntes?: boolean;
+  /** Turno interno do Orion: não ecoa a mensagem na conversa. */
+  semEco?: boolean;
   /** Piloto Laya (layaHook.ts), montado em routes/claude.ts (precisa de app.pool, que o Runner não tem). Ausente = sem triagem. */
   layaHook?: HookCallback;
   /** Conta Claude ('a'|'b'|'c'|'d', server/settings.ts) ativa quando este turno foi montado — grava
@@ -443,6 +448,11 @@ export class Runner {
       } else l.queue.push(p);
       return;
     }
+    if (p.compactarAntes) {
+      this.aviso(p.sessionId, 'Histórico grande depois de uma pausa: compactando antes de continuar (menos tokens por mensagem).');
+      l.queue.unshift({ ...p, compactarAntes: false });
+      p = { ...p, prompt: COMPACTAR_PROMPT, compactarAntes: false, semEco: true, ganchos: undefined };
+    }
     // Processo quente ocioso (Query viva, entrada aberta): o turno entra nele, sem subir outro claude.
     if (l.ciclo && l.entrada && !l.entrada.fechado && l.query) { void this.iniciarTurnoQuente(l, p); return; }
     void this.run(p);
@@ -474,7 +484,7 @@ export class Runner {
     if (c.quenteTimer) { clearTimeout(c.quenteTimer); c.quenteTimer = null; }
     this.quentes.delete(id);
     await this.setStatus(id, 'running', { lastError: null });
-    await this.ecoUsuario(id, text, attachments);
+    if (!p.semEco) await this.ecoUsuario(id, text, attachments);
     await this.semaforo.pegar(); pegou();
     // Opções que mudam por turno e têm control method: aplica ao vivo quando o valor difere do que o processo tem.
     if (p.permissionMode !== c.aplicado.permissionMode && await this.setPermissionModeLive(id, p.permissionMode)) c.aplicado.permissionMode = p.permissionMode;
@@ -547,7 +557,7 @@ export class Runner {
     l.abort = abort; l.stderr = [];
     const { text, attachments } = normalizar(p.prompt);
     await this.setStatus(id, 'running', { lastError: null });
-    await this.ecoUsuario(id, text, attachments);
+    if (!p.semEco) await this.ecoUsuario(id, text, attachments);
 
     const canUseTool: Options['canUseTool'] = async (toolName, inputSdk, opts) => {
       // ExitPlanMode chega sem o plano (o CLI lê do arquivo): anexa o texto para a tela mostrar.
