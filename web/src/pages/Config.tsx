@@ -9,7 +9,7 @@ type Slot = 'a' | 'b' | 'c' | 'd';
 type ContaClaude = { kind: 'oauth' | 'apikey'; token_set: boolean; token_hint: string | null; via: 'token' | 'login' | null; linux_user: string | null };
 type Settings = {
   claude: { active_slot: Slot; accounts: Record<Slot, ContaClaude> };
-  defaults: { permission_mode: string; model: string; task_budget_tokens: number | null };
+  defaults: { permission_mode: string; model: string; task_budget_tokens: number | null; usd_budget_weekly: number | null };
   meta: { key: string; updated_at: string; updated_by: string | null }[];
 };
 type LoginSnap = { state: 'idle' | 'starting' | 'awaiting_code' | 'exchanging' | 'done' | 'error'; url: string | null; error: string | null; output_tail: string };
@@ -29,6 +29,7 @@ export default function Config({ user }: { user: User }) {
   const [mode, setMode] = useState('acceptEdits');
   const [model, setModel] = useState('');
   const [budget, setBudget] = useState<number | null>(null);
+  const [usdBudget, setUsdBudget] = useState<number | null>(null);
   const [login, setLogin] = useState<Record<Slot, LoginSnap | null>>(vazioPorSlot(null));
   const [code, setCode] = useState<Record<Slot, string>>(vazioPorSlot(''));
   const [pessoas, setPessoas] = useState<Pessoa[] | null>(null);
@@ -38,7 +39,7 @@ export default function Config({ user }: { user: User }) {
   async function load() {
     try {
       const r = await api<Settings>('/api/settings');
-      setS(r); setMode(r.defaults.permission_mode); setModel(r.defaults.model); setBudget(r.defaults.task_budget_tokens);
+      setS(r); setMode(r.defaults.permission_mode); setModel(r.defaults.model); setBudget(r.defaults.task_budget_tokens); setUsdBudget(r.defaults.usd_budget_weekly);
     } catch (e: any) { setMsg(e.message); }
   }
   async function loadPessoas() {
@@ -112,7 +113,7 @@ export default function Config({ user }: { user: User }) {
   }
   async function saveDefaults() {
     setBusy(true); setMsg('');
-    try { await api('/api/settings/defaults', { method: 'PUT', body: JSON.stringify({ permission_mode: mode, model, task_budget_tokens: budget }) }); setMsg('Padrões salvos.'); await load(); }
+    try { await api('/api/settings/defaults', { method: 'PUT', body: JSON.stringify({ permission_mode: mode, model, task_budget_tokens: budget, usd_budget_weekly: usdBudget }) }); setMsg('Padrões salvos.'); await load(); }
     catch (e: any) { setMsg(e.message); } finally { setBusy(false); }
   }
 
@@ -220,6 +221,9 @@ export default function Config({ user }: { user: User }) {
           </label>
           <label>orçamento de tokens por mensagem (vazio = sem limite)
             <input type="number" min={1000} step={10000} value={budget ?? ''} placeholder="sem limite" onChange={e => setBudget(e.target.value ? Number(e.target.value) : null)} />
+          </label>
+          <label>teto semanal em USD (contas C/D, chave de API — vazio = sem teto)
+            <input type="number" min={1} step={10} value={usdBudget ?? ''} placeholder="sem teto" onChange={e => setUsdBudget(e.target.value ? Number(e.target.value) : null)} />
           </label>
         </div>
         <div className="cfg-actions"><button className="btn-primary" onClick={saveDefaults} disabled={busy}>Salvar padrões</button></div>

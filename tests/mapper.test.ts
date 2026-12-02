@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { describeTool, reduceSdkMessages, isCompactSummary, thinkingLabel, markUnfinishedTools, TOOL_NAO_TERMINOU, TOOL_CORTADA_DEPLOY, hookBlockReason, relativeTime, formatDuration, estimateTokens, sumModelUsage, formatTokens, unifiedDiff, computeUsageBars, computeRealUsageBars, formatResetIn, filterSessions, groupSessions, formatAskAnswer, foldExpiredPermissions, janelaDeEventos, currentPermission, charDiff, charDiffIfSimilar, annotateCharDiffs, parseTodos, taskStatusLabel, interruptedLabel, messageHistory, cycleMessageIndex, SPINNER_GLYPHS, SPINNER_GLYPH_SEQUENCE, spinnerGlyphAt, SPINNER_WORDS, spinnerWordDelayMs, pickSpinnerWord, toolRunningLabel, applyPendingToolWaitStatus, attachmentImageUrl, parseAgentTaskUsage, noteAgentTask, agentTaskDuration, formatAgentDuration, sumSessionTokens, agentTaskList, validateWorktreeName, sessionWorktreeName, isMacPlatform, micShortcutLabel, micErrorMessage, isMicPermissionError, accumulateFinalTranscript, composeDictationText, validateGroupName, semPrefixoNome } from '../web/src/claude/mapper';
+import { describeTool, reduceSdkMessages, isCompactSummary, thinkingLabel, markUnfinishedTools, TOOL_NAO_TERMINOU, TOOL_CORTADA_DEPLOY, hookBlockReason, relativeTime, formatDuration, estimateTokens, sumModelUsage, formatTokens, unifiedDiff, computeUsageBars, computeApiKeyUsageBars, computeRealUsageBars, formatResetIn, filterSessions, groupSessions, formatAskAnswer, foldExpiredPermissions, janelaDeEventos, currentPermission, charDiff, charDiffIfSimilar, annotateCharDiffs, parseTodos, taskStatusLabel, interruptedLabel, messageHistory, cycleMessageIndex, SPINNER_GLYPHS, SPINNER_GLYPH_SEQUENCE, spinnerGlyphAt, SPINNER_WORDS, spinnerWordDelayMs, pickSpinnerWord, toolRunningLabel, applyPendingToolWaitStatus, attachmentImageUrl, parseAgentTaskUsage, noteAgentTask, agentTaskDuration, formatAgentDuration, sumSessionTokens, agentTaskList, validateWorktreeName, sessionWorktreeName, isMacPlatform, micShortcutLabel, micErrorMessage, isMicPermissionError, accumulateFinalTranscript, composeDictationText, validateGroupName, semPrefixoNome } from '../web/src/claude/mapper';
 import { matchModelAlias, matchEffort } from '../web/src/claude/api';
 import type { ConvEvent, SdkMessage, SessionSummary, AgentTask, SessionGroupInfo } from '../web/src/claude/types';
 
@@ -403,6 +403,31 @@ describe('computeUsageBars', () => {
     const bars = computeUsageBars([{ tokens_5h: '1000000', tokens_7d: '0', tokens_total: '0' }], null);
     expect(bars[0].sub).toBeUndefined();
     expect(bars[0].resetText).toBeUndefined();
+  });
+  it('conta de chave de API (cost_usd presente): usa dólar em vez de % real/proxy, mesmo com real preenchido', () => {
+    const real = { subscription_type: 'max' as string | null, rate_limits: { five_hour: { utilization: 79, resets_at: null } } };
+    const bars = computeUsageBars([], real, Date.now(), { usd_5h: 1.5, usd_7d: 12.34, budget_weekly: null });
+    expect(bars.map(b => b.label)).toEqual(['Sessão (5h)', 'Semanal (7 dias)']);
+    expect(bars[0].pctLabel).toBe('US$ 1,50');
+    expect(bars[1].pctLabel).toBe('US$ 12,34');
+    expect(bars[1].pct).toBe(0); // sem teto definido, sem barra de progresso
+  });
+});
+
+describe('computeApiKeyUsageBars', () => {
+  it('sem custo (null/undefined): nenhuma barra', () => {
+    expect(computeApiKeyUsageBars(null)).toEqual([]);
+    expect(computeApiKeyUsageBars(undefined)).toEqual([]);
+  });
+  it('com teto semanal: calcula % e mostra "gasto de teto"', () => {
+    const bars = computeApiKeyUsageBars({ usd_5h: 0.42, usd_7d: 25, budget_weekly: 50 });
+    expect(bars[1].pct).toBe(50);
+    expect(bars[1].pctLabel).toBe('US$ 25,00 de US$ 50,00');
+    expect(bars[0].pctLabel).toBe('US$ 0,42');
+  });
+  it('gasto acima do teto: clamp em 100%', () => {
+    const bars = computeApiKeyUsageBars({ usd_5h: 0, usd_7d: 80, budget_weekly: 50 });
+    expect(bars[1].pct).toBe(100);
   });
 });
 

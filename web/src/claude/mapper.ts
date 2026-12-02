@@ -517,7 +517,10 @@ export function formatDuration(ms?: number): string {
 }
 
 export type UsageRow = { tokens_5h: string | number; tokens_7d: string | number; tokens_total: string | number };
-export type UsageBar = { key: string; label: string; pct: number; sub?: string; resetText?: string };
+/** `pctLabel`: texto mostrado no lugar de "{pct}%" (ex.: "US$ 3,42") — ausente usa o padrão. */
+export type UsageBar = { key: string; label: string; pct: number; pctLabel?: string; sub?: string; resetText?: string };
+/** `/api/claude/usage.cost_usd`: só vem preenchido quando a conta ativa é de chave de API (sem % real — ver realUsage.ts). */
+export type CostUsage = { usd_5h: number; usd_7d: number; budget_weekly: number | null } | null | undefined;
 
 /** Uma janela de limite real (rate_limits.* do result do SDK): % de uso 0-100 e reset ISO 8601; qualquer um pode vir null. */
 export type RealRateLimitWindow = { utilization: number | null; resets_at: string | null } | null | undefined;
@@ -744,12 +747,35 @@ export function applyPendingToolWaitStatus(events: ConvEvent[], pendingToolUseId
   return changed ? out : events;
 }
 
+const fmtUsd = (v: number) => `US$ ${v.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
 /**
- * Barras de uso da barra lateral: usa os limites reais da conta quando `/api/claude/usage` os
+ * Barras de uso quando a conta ativa é de chave de API (C/D, server/settings.ts): a Anthropic não dá
+ * % real pra chave de API (só pra login OAuth), então mostra o gasto estimado em dólar (calculado a
+ * partir dos tokens que o Orion já registra, com o preço público por modelo — server/claude/pricing.ts),
+ * contra um teto semanal que o Danilo define nas Configurações (sem Admin API não tem como saber o
+ * teto real da organização). Sem teto definido: mostra só o valor, sem barra de progresso (pct fica 0).
+ */
+export function computeApiKeyUsageBars(cost: CostUsage): UsageBar[] {
+  if (!cost) return [];
+  const pct7d = cost.budget_weekly ? Math.round(Math.min(100, Math.max(0, (cost.usd_7d / cost.budget_weekly) * 100))) : 0;
+  return [
+    { key: '5h', label: 'Sessão (5h)', pct: 0, pctLabel: fmtUsd(cost.usd_5h) },
+    {
+      key: '7d', label: 'Semanal (7 dias)', pct: pct7d,
+      pctLabel: cost.budget_weekly ? `${fmtUsd(cost.usd_7d)} de ${fmtUsd(cost.budget_weekly)}` : fmtUsd(cost.usd_7d),
+    },
+  ];
+}
+
+/**
+ * Barras de uso da barra lateral: usa o gasto em dólar quando a conta ativa é de chave de API
+ * (`computeApiKeyUsageBars`); senão os limites reais da conta, quando `/api/claude/usage` os
  * encontrou (`computeRealUsageBars`); cai para o proxy por custo (`computeProxyUsageBars`) quando
  * não há dado real — que é o caso hoje, com o token de `claude setup-token` (ver PARIDADE.md).
  */
-export function computeUsageBars(rows: UsageRow[], real?: RealUsage, now = Date.now()): UsageBar[] {
+export function computeUsageBars(rows: UsageRow[], real?: RealUsage, now = Date.now(), costUsd?: CostUsage): UsageBar[] {
+  if (costUsd) return computeApiKeyUsageBars(costUsd);
   const realBars = real ? computeRealUsageBars(real.rate_limits, real.subscription_type, now) : [];
   if (realBars.length) return realBars;
   return computeProxyUsageBars(rows);
