@@ -1,4 +1,4 @@
-import { COMPACTAR_PROMPT } from './compactaNaVolta.js';
+import { COMPACTAR_PROMPT, contextoFinal } from './compactaNaVolta.js';
 import { randomUUID } from 'node:crypto';
 import { makePolicyHook, type BackupFn } from './policy.js';
 import type { HookCallback } from '@anthropic-ai/claude-agent-sdk';
@@ -215,6 +215,8 @@ type Live = {
    * pra permissões pendentes).
    */
   query: Query | null;
+  /** Contexto (tokens) na última chamada do último turno e se a sugestão de próxima mensagem está pausada neste processo (ajustarSugestao). */
+  ultCtx?: number; sugPausada?: boolean;
   /** Entrada viva do turno atual (null entre turnos); startTurn empurra aqui em vez de enfileirar. */
   entrada: Entrada | null;
   /** Estado do turno para os gatilhos de memória (memoriaGatilhos.ts): textos humanos e se a tool de memória rodou. */
@@ -304,6 +306,20 @@ export class Runner {
 
   /** Quantos processos quentes ociosos existem agora (observabilidade/testes). */
   quentesOciosos(): number { return this.quentes.size; }
+
+  /**
+   * Sugestão de próxima mensagem (a dica Tab) relê o histórico inteiro a cada fim de turno, e só ~10% são usadas
+   * (140 de 1.413 em 6 dias, 02/12/2026). Em sessão grande ela custa de US$0,05 a US$0,20 cada: pausa a partir de
+   * SUGESTAO_CTX_MAX tokens de contexto (ORION_SUGESTAO_CTX_MAX; 0 = sem pausa) e volta sozinha quando a sessão encolhe
+   * (compactação). O estado é por processo do CLI: processo novo começa despausado, então reaplica a cada spawn/turno.
+   */
+  private async ajustarSugestao(l: Live): Promise<void> {
+    const q = l.query as unknown as { setPromptSuggestionsPaused?: (p: boolean) => Promise<void> } | null;
+    const e = process.env.ORION_SUGESTAO_CTX_MAX; const max = e !== undefined && Number.isFinite(Number(e)) ? Number(e) : 150_000;
+    const pausar = max > 0 && (l.ultCtx ?? 0) >= max;
+    if (!q?.setPromptSuggestionsPaused || (l.sugPausada ?? false) === pausar) return;
+    try { await q.setPromptSuggestionsPaused(pausar); l.sugPausada = pausar; } catch { /* CLI sem o comando: segue gerando */ }
+  }
 
   private get(id: string): Live {
     let l = this.live.get(id);
@@ -483,6 +499,7 @@ export class Runner {
     c.partialText = ''; c.partialThinking = '';
     if (c.quenteTimer) { clearTimeout(c.quenteTimer); c.quenteTimer = null; }
     this.quentes.delete(id);
+    void this.ajustarSugestao(l);
     await this.setStatus(id, 'running', { lastError: null });
     if (!p.semEco) await this.ecoUsuario(id, text, attachments);
     await this.semaforo.pegar(); pegou();
@@ -680,6 +697,8 @@ export class Runner {
       // setEffortLive — chamados por uma rota HTTP a qualquer momento, fora deste for-await — consigam
       // achar a Query certa enquanto o processo está vivo. Limpa no finally, junto de l.abort.
       l.query = q as unknown as Query;
+      l.sugPausada = undefined; // processo novo do CLI começa com a sugestão ligada
+      void this.ajustarSugestao(l);
       c.rearmarWatchdog();
       for await (const m of q as AsyncIterable<SDKMessage>) {
         if (c.emTurno) c.rearmarWatchdog();
@@ -742,6 +761,7 @@ export class Runner {
         if (m.type === 'result') {
           c.ok = !m.is_error; c.semTexto = c.ok && typeof (m as { result?: unknown }).result === 'string' && !(m as { result: string }).result.trim();
           // Mensagem que entrou no bolo depois da última rodada vira mais um result no mesmo query(): soma.
+          l.ultCtx = contextoFinal((m as unknown as { usage?: Parameters<typeof contextoFinal>[0] }).usage, (m as { num_turns?: number }).num_turns);
           const t = resultTokens(m); c.tokens = { input: (c.tokens?.input ?? 0) + t.input, output: (c.tokens?.output ?? 0) + t.output }; c.turns += m.num_turns ?? 0;
           if (m.is_error) l.stderr.push(m.subtype);
           // Nada mais na fila do CLI e nenhum subagente em background: o turno acabou. Com processo
