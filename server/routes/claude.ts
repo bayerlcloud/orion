@@ -24,7 +24,7 @@ import { cacheFora, foraDaSessao, marcarVista } from '../claude/fora.js';
 import { arquivosDoProjeto, rankearArquivos } from '../claude/mencaoArquivos.js';
 import { prefixPrompt, titleFromPrompt } from '../claude/header.js';
 import { estiloConhecido } from '../tools/outputStyles.js';
-import { KEYS, ensureSettingsTable, getSetting } from '../settings.js';
+import { KEYS, ensureSettingsTable, getSetting, resolveActiveClaudeToken } from '../settings.js';
 import { ensureTriagemSombraTable } from '../memories/triagemSombra.js';
 import { projetoIntegracao } from '../claude/montarTurno.js';
 import { createWorktreeForProject, worktreeDoUsuario } from '../claude/worktree.js';
@@ -150,7 +150,7 @@ export async function claudeRoutes(app: FastifyInstance) {
     try { await access(path.join(home, '.claude', '.credentials.json')); loggedIn = true; } catch { /* sem login */ }
     let version = 'indisponível';
     try { version = (await execFile('claude', ['--version'], { timeout: 8000 })).stdout.trim(); } catch { /* sem cli */ }
-    const token = await getSetting(app.pool, KEYS.claudeToken);
+    const token = await resolveActiveClaudeToken(app.pool);
     return { logged_in: loggedIn || !!token, via: token ? 'token' : (loggedIn ? 'login' : null), home, version, linux_user: process.env.USER ?? null };
   });
 
@@ -615,7 +615,7 @@ export async function claudeRoutes(app: FastifyInstance) {
       `INSERT INTO claude_sessions (id, user_id, project_id, title, cwd, model, permission_mode, effort, status, private) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'running', $9)`,
       [id, req.user!.id, project.id, titleFromPrompt(prompt), cwd, b.model || d.model || 'sonnet', mode, effort, !!priv[0]?.sessions_private_default]);
     // Troca o título provisório (1ª linha do prompt) por um curto do Haiku; só se ninguém renomeou antes.
-    void getSetting(app.pool, KEYS.claudeToken).then(tk => tituloCurto(prompt, tk)).then(async t => { if (t)
+    void resolveActiveClaudeToken(app.pool).then(tk => tituloCurto(prompt, tk)).then(async t => { if (t)
       await app.pool.query('UPDATE claude_sessions SET title = $2 WHERE id = $1 AND title = $3', [id, t, titleFromPrompt(prompt)]); }).catch(() => {});
     // Mesmo caminho da mensagem nova e da retomada (montarTurno lê a linha recém-inserida), só que isNew: true.
     await motor.iniciarTurno({ sessionId: id, userId: req.user!.id, prompt: buildPrompt(req.user!.name, prompt, attachments), mode, model: b.model || d.model || 'sonnet', effort, isNew: true, avisoPasta });
@@ -689,7 +689,7 @@ export async function claudeRoutes(app: FastifyInstance) {
     for (const e of events) e.payload = truncarToolResult(e.payload);
     const abrindo = req.query?.abrindo === '1';
     // Lê o visto_em ANTES de marcar a vista: é a partir dele que se sabe o que a pessoa não viu.
-    const fora = await foraDaSessao(app.pool, s.id, req.user!.id, { gerar: abrindo, token: () => getSetting(app.pool, KEYS.claudeToken) }).catch(() => null);
+    const fora = await foraDaSessao(app.pool, s.id, req.user!.id, { gerar: abrindo, token: () => resolveActiveClaudeToken(app.pool) }).catch(() => null);
     if (abrindo) await marcarVista(app.pool, s.id, req.user!.id).catch(() => {});
     const primeiro = events.find(e => e.type === 'user_prompt')?.seq;
     const escondidos = turnos < 1000000 && primeiro !== undefined

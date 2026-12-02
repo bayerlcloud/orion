@@ -1,5 +1,8 @@
 import type { Pool } from 'pg';
 import { randomBytes } from 'node:crypto';
+import { getValidAccessToken, type ClaudeSlot } from './claude/credentialsFile.js';
+
+export type { ClaudeSlot };
 
 /** Tabela chave/valor da Central. Criada aqui (e não em migrations.ts) para não disputar o arquivo com outros agentes. */
 export async function ensureSettingsTable(pool: Pool): Promise<void> {
@@ -18,6 +21,10 @@ export async function deleteSetting(pool: Pool, key: string): Promise<void> {
 
 export const KEYS = {
   claudeToken: 'claude_oauth_token',
+  /** Segunda conta Claude ("conta B"), token estático de `claude setup-token`. */
+  claudeTokenB: 'claude_oauth_token_b',
+  /** Qual das duas contas ('a'|'b') alimenta as sessões agora. 'a' quando ausente. */
+  claudeActiveAccount: 'claude_active_account',
   defaultMode: 'claude_default_mode',
   defaultModel: 'claude_default_model',
   taskBudgetTokens: 'claude_task_budget_tokens',
@@ -47,6 +54,32 @@ export function looksLikeClaudeToken(t: string): boolean {
 export function maskToken(t: string | null): string | null {
   if (!t) return null;
   return `${t.slice(0, 10)}…${t.slice(-4)}`;
+}
+
+/** Chave de token estático (Postgres) de cada conta. */
+export function claudeTokenKey(slot: ClaudeSlot): string {
+  return slot === 'b' ? KEYS.claudeTokenB : KEYS.claudeToken;
+}
+
+/** Conta ativa agora ('a'|'b'); 'a' é o padrão (compatível com instalações de uma conta só). */
+export async function getActiveClaudeSlot(pool: Pool): Promise<ClaudeSlot> {
+  return (await getSetting(pool, KEYS.claudeActiveAccount)) === 'b' ? 'b' : 'a';
+}
+
+/** Token pronto pra usar da conta ATIVA: token estático (Postgres) se houver, senão a sessão de
+ * login daquele slot (renovada sozinha, ver claude/credentialsFile.ts). É isto que todo turno/
+ * agente real deve chamar, nunca `getSetting(pool, KEYS.claudeToken)` direto (isso ignoraria a
+ * conta B quando ela for a ativa). */
+export async function resolveActiveClaudeToken(pool: Pool): Promise<string | null> {
+  return resolveClaudeToken(pool, await getActiveClaudeSlot(pool));
+}
+
+/** Token pronto pra usar de uma conta específica (não necessariamente a ativa) — usado pelo teste
+ * de conexão de cada conta nas Configurações. */
+export async function resolveClaudeToken(pool: Pool, slot: ClaudeSlot): Promise<string | null> {
+  const staticToken = await getSetting(pool, claudeTokenKey(slot));
+  if (staticToken) return staticToken;
+  return getValidAccessToken({ slot });
 }
 
 /** Ambiente para os processos do SDK: herda o do serviço e injeta o token, se houver. */

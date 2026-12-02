@@ -189,6 +189,11 @@ strong { color: var(--fg); }
 .cfg-log { border: 1px solid var(--line); padding: 8px; font-size: 11px; max-height: 200px; overflow: auto; white-space: pre-wrap; background: var(--code-block); }
 .cfg-details { margin-top: 14px; }
 .cfg-details summary { cursor: pointer; color: var(--fg2); }
+.cfg-conta-claude { padding: 12px 0; border-top: 1px solid var(--line); }
+.cfg-conta-claude:first-of-type { border-top: none; padding-top: 0; }
+.cfg-conta-claude-head { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
+.cfg-conta-claude-head h3 { display: flex; align-items: center; gap: 8px; margin: 0; }
+.cfg-badge-ativa { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; background: var(--accent); color: #fff; padding: 2px 6px; border-radius: 4px; }
 
 /* ===== celular: barra em cima ===== */
 @media (max-width: 700px) {

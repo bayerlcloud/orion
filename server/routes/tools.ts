@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { cp, mkdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import { KEYS, getSetting, hostingerVpsCount, maskToken, sdkEnv, setSetting } from '../settings.js';
+import { KEYS, getSetting, hostingerVpsCount, maskToken, resolveActiveClaudeToken, sdkEnv, setSetting } from '../settings.js';
 import { ATIVACAO_LABEL, CATALOGO_DIR, chaveDe, raizesPadrao, scanTudo, type SkillItem } from '../tools/skillsScan.js';
 import { TODOS, ehDoCatalogo, ensureSkillPrefsTable, estadoDe, gravarPref, invalidarCatalogo, lerPrefs } from '../tools/skillPrefs.js';
 import { ensureGithubAccountsTable, githubLoginDe, listarContasGithub, looksLikeGithubToken, maskGithubToken, nomeMcpGithub, type GithubAccount } from '../tools/githubAccounts.js';
@@ -117,7 +117,7 @@ export async function toolsRoutes(app: FastifyInstance) {
     const prompt = 'Você recebe uma lista JSON de skills, commands e subagentes do Claude Code (id, tipo, nome, description em inglês e o começo do arquivo).\n'
       + 'Para cada id escreva, em português do Brasil, 1 ou 2 frases explicando para uma pessoa leiga o que aquilo faz e quando é usado. Sem travessão (use vírgula ou ponto).\n'
       + 'Responda SOMENTE com um objeto JSON no formato {"<id>": "texto"}, sem comentários.\n\n' + JSON.stringify(entrada);
-    const token = await getSetting(app.pool, KEYS.claudeToken);
+    const token = await resolveActiveClaudeToken(app.pool);
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), 120_000);
     let texto = '', erro = '';

@@ -1,5 +1,5 @@
 import type { Pool } from 'pg';
-import { KEYS, getSetting } from '../settings.js';
+import { claudeTokenKey, getActiveClaudeSlot, getSetting } from '../settings.js';
 import { getValidAccessToken } from './credentialsFile.js';
 
 /**
@@ -84,9 +84,12 @@ async function tokenForUsageCall(pool: Pool): Promise<string | null> {
   // getValidAccessToken() já renova sozinho um token expirado (e persiste de volta no arquivo do
   // CLI) — ver credentialsFile.ts pro porquê disso ser necessário (token parado sem renovar por
   // falta de sessão ativa do `claude` CLI era a causa da tela de uso "descalibrar", 29/09/2026).
-  const fileToken = await getValidAccessToken();
+  // Sempre o uso da conta ATIVA (A ou B, ver server/settings.ts): mostrar limite da conta errada
+  // confundiria mais do que ajudaria.
+  const slot = await getActiveClaudeSlot(pool);
+  const fileToken = await getValidAccessToken({ slot });
   if (fileToken) return fileToken;
-  return getSetting(pool, KEYS.claudeToken);
+  return getSetting(pool, claudeTokenKey(slot));
 }
 
 /** Chama a API real; null em qualquer falha (sem escopo, sem token, rede fora) — nunca lança,

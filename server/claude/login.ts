@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { platform } from 'node:os';
 import { extractAuthUrl, extractToken, looksLikeError, stripAnsi, wantsCode } from './loginParse.js';
 import { tokenFromScreen, urlFromScreen } from './terminalScreen.js';
-import { readClaudeCredentials } from './credentialsFile.js';
+import { readClaudeCredentials, type ClaudeSlot } from './credentialsFile.js';
 
 /** `script` dá um pseudo-terminal ao comando. As opções diferem entre util-linux (Ubuntu) e BSD (macOS, só nos testes). */
 export function ptyCommand(cmd: string): [string, string[]] {
@@ -43,7 +43,7 @@ export class LoginFlow {
   private child: ChildProcess | null = null;
   private timer: NodeJS.Timeout | null = null;
 
-  constructor(private opts: { onToken: (t: string) => Promise<void>; onFileAuth?: () => Promise<void>; timeoutMs?: number; command?: string; readCredentialsFallback?: () => Promise<string | null> }) {}
+  constructor(private opts: { onToken: (t: string) => Promise<void>; onFileAuth?: () => Promise<void>; timeoutMs?: number; command?: string; configDir?: string; readCredentialsFallback?: () => Promise<string | null> }) {}
 
   snapshot() {
     return { state: this.state, url: this.url, error: this.error, started_at: this.startedAt || null, output_tail: stripAnsi(this.out).slice(-1500) };
@@ -54,7 +54,10 @@ export class LoginFlow {
     this.state = 'starting'; this.url = null; this.token = null; this.error = null; this.out = ''; this.startedAt = Date.now();
     const cmd = this.opts.command ?? 'stty cols 2000 rows 50; claude auth login --claudeai';
     const [bin, args] = ptyCommand(cmd);
-    const child = spawn(bin, args, { env: { ...process.env, TERM: 'xterm-256color', BROWSER: 'true' }, stdio: ['pipe', 'pipe', 'pipe'] });
+    // configDir (conta B, ver routes/settings.ts): `CLAUDE_CONFIG_DIR` manda o CLI guardar a
+    // sessão num diretório próprio em vez de `~/.claude`, pra não sobrescrever a conta A.
+    const env = { ...process.env, TERM: 'xterm-256color', BROWSER: 'true', ...(this.opts.configDir ? { CLAUDE_CONFIG_DIR: this.opts.configDir } : {}) };
+    const child = spawn(bin, args, { env, stdio: ['pipe', 'pipe', 'pipe'] });
     this.child = child;
     const onData = (b: Buffer) => { this.out += b.toString('utf8'); if (this.out.length > 400_000) this.out = this.out.slice(-200_000); void this.scan(); };
     child.stdout?.on('data', onData); child.stderr?.on('data', onData);
