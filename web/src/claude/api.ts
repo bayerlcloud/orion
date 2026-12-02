@@ -1,6 +1,6 @@
 import { api, avisarSessaoExpirou } from '../api';
 import type { Row } from './live';
-import type { RealUsage } from './mapper';
+import type { CostUsage, RealUsage } from './mapper';
 import type { HookListing, SkillEntry } from './types';
 
 export type ApiSession = {
@@ -91,7 +91,7 @@ export const claudeApi = {
   searchSessions: (q: string) => api<{ sessionIds: string[] }>(`/api/claude/sessions/search?q=${encodeURIComponent(q)}`),
   uiState: () => api<{ tabs: string[]; active_id: string | null }>('/api/claude/ui-state'),
   saveUiState: (b: { tabs: string[]; active_id: string | null; client?: string }) => api<{ ok: true }>('/api/claude/ui-state', { method: 'PUT', body: JSON.stringify(b) }),
-  usage: () => api<{ usage: { id: number; name: string; tokens_5h: string; tokens_7d: string; tokens_total: string; sessions: string }[]; real: RealUsage; by_model?: { model: string | null; tokens: string }[] }>('/api/claude/usage'),
+  usage: () => api<{ usage: { id: number; name: string; tokens_5h: string; tokens_7d: string; tokens_total: string; sessions: string }[]; real: RealUsage; by_model?: { model: string | null; tokens: string }[]; cost_usd?: CostUsage }>('/api/claude/usage'),
   /** `worktree_name`: cria um git worktree novo (branch `feature/<nome>`) e a sessão já nasce com `cwd` apontando pra ele — ver PARIDADE.md seção 14. Ausente/vazio = sessão normal na raiz do projeto, como sempre foi. */
   create: (b: { project_id: number | null; prompt: string; permission_mode: Mode; model?: string; effort?: EffortChoice; attachments?: Attachment[]; worktree_name?: string }) => api<{ id: string; title: string }>('/api/claude/sessions', { method: 'POST', body: JSON.stringify(b) }),
   // Sem `full`: só as últimas TURNOS_INICIAIS mensagens (o resto vem com "Carregar anteriores").

@@ -217,7 +217,7 @@ export default function ClaudePage() {
   const refreshUsage = useCallback(async () => {
     try {
       const r = await claudeApi.usage();
-      setUsage(computeUsageBars(r.usage, r.real));
+      setUsage(computeUsageBars(r.usage, r.real, undefined, r.cost_usd));
       setModelAttribution(computeModelAttribution(r.by_model));
     } catch { /* silencioso */ }
   }, []);

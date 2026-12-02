@@ -24,7 +24,8 @@ import { cacheFora, foraDaSessao, marcarVista } from '../claude/fora.js';
 import { arquivosDoProjeto, rankearArquivos } from '../claude/mencaoArquivos.js';
 import { prefixPrompt, titleFromPrompt } from '../claude/header.js';
 import { estiloConhecido } from '../tools/outputStyles.js';
-import { KEYS, ensureSettingsTable, getSetting, resolveActiveClaudeToken } from '../settings.js';
+import { KEYS, claudeSlotKind, ensureSettingsTable, getActiveClaudeSlot, getSetting, resolveActiveClaudeToken } from '../settings.js';
+import { custoTotalUsd } from '../claude/pricing.js';
 import { ensureTriagemSombraTable } from '../memories/triagemSombra.js';
 import { projetoIntegracao } from '../claude/montarTurno.js';
 import { createWorktreeForProject, worktreeDoUsuario } from '../claude/worktree.js';
@@ -419,7 +420,27 @@ export async function claudeRoutes(app: FastifyInstance) {
          FROM claude_sessions
         WHERE updated_at > now() - interval '7 days'
         GROUP BY model`);
-    return { usage: rows, real, by_model: byModel };
+    // Conta ativa de chave de API (C/D): sem % real (a Anthropic não dá isso pra chave de API, só pra
+    // login OAuth — ver claude/realUsage.ts), então calcula o gasto estimado em USD a partir dos
+    // mesmos tokens já registrados, com o preço público por modelo (claude/pricing.ts). Nunca chama a
+    // Anthropic pra isso: é tudo local, não precisa de Admin API key (que a chave normal não tem acesso).
+    let cost_usd: { usd_5h: number; usd_7d: number; budget_weekly: number | null } | null = null;
+    if (claudeSlotKind(await getActiveClaudeSlot(app.pool)) === 'apikey') {
+      const { rows: porModelo } = await app.pool.query(
+        `SELECT model,
+                COALESCE(SUM(input_tokens) FILTER (WHERE updated_at > now() - interval '5 hours'), 0) AS in_5h,
+                COALESCE(SUM(output_tokens) FILTER (WHERE updated_at > now() - interval '5 hours'), 0) AS out_5h,
+                COALESCE(SUM(input_tokens) FILTER (WHERE updated_at > now() - interval '7 days'), 0) AS in_7d,
+                COALESCE(SUM(output_tokens) FILTER (WHERE updated_at > now() - interval '7 days'), 0) AS out_7d
+           FROM claude_sessions GROUP BY model`);
+      const budgetRaw = await getSetting(app.pool, KEYS.usdBudgetWeekly);
+      cost_usd = {
+        usd_5h: custoTotalUsd(porModelo.map(r => ({ model: r.model, inputTokens: Number(r.in_5h), outputTokens: Number(r.out_5h) }))),
+        usd_7d: custoTotalUsd(porModelo.map(r => ({ model: r.model, inputTokens: Number(r.in_7d), outputTokens: Number(r.out_7d) }))),
+        budget_weekly: budgetRaw ? Number(budgetRaw) : null,
+      };
+    }
+    return { usage: rows, real, by_model: byModel, cost_usd };
   });
 
   /** Rascunhos da caixa de mensagem da pessoa logada, por sessão (autosave). */

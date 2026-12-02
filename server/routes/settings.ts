@@ -49,9 +49,10 @@ export async function settingsRoutes(app: FastifyInstance) {
   }
 
   app.get('/api/settings', async () => {
-    const [contaA, contaB, contaC, contaD, activeSlot, mode, model, budget] = await Promise.all([
+    const [contaA, contaB, contaC, contaD, activeSlot, mode, model, budget, usdBudget] = await Promise.all([
       contaInfo('a'), contaInfo('b'), contaInfo('c'), contaInfo('d'), getActiveClaudeSlot(app.pool),
-      getSetting(app.pool, KEYS.defaultMode), getSetting(app.pool, KEYS.defaultModel), getSetting(app.pool, KEYS.taskBudgetTokens)]);
+      getSetting(app.pool, KEYS.defaultMode), getSetting(app.pool, KEYS.defaultModel), getSetting(app.pool, KEYS.taskBudgetTokens),
+      getSetting(app.pool, KEYS.usdBudgetWeekly)]);
     const { rows } = await app.pool.query('SELECT key, updated_at, u.name AS updated_by FROM settings s LEFT JOIN users u ON u.id = s.updated_by');
     const linux_user = process.env.USER ?? null;
     return {
@@ -59,7 +60,10 @@ export async function settingsRoutes(app: FastifyInstance) {
         active_slot: activeSlot,
         accounts: { a: { ...contaA, linux_user }, b: { ...contaB, linux_user }, c: { ...contaC, linux_user }, d: { ...contaD, linux_user } },
       },
-      defaults: { permission_mode: mode ?? 'acceptEdits', model: model ?? '', task_budget_tokens: budget ? Number(budget) : null },
+      defaults: {
+        permission_mode: mode ?? 'acceptEdits', model: model ?? '', task_budget_tokens: budget ? Number(budget) : null,
+        usd_budget_weekly: usdBudget ? Number(usdBudget) : null,
+      },
       meta: rows,
     };
   });
@@ -165,7 +169,7 @@ export async function settingsRoutes(app: FastifyInstance) {
     return flow ? flow.snapshot() : { state: 'idle' };
   });
 
-  app.put<{ Body: { permission_mode?: string; model?: string; task_budget_tokens?: number | null } }>('/api/settings/defaults', async (req, reply) => {
+  app.put<{ Body: { permission_mode?: string; model?: string; task_budget_tokens?: number | null; usd_budget_weekly?: number | null } }>('/api/settings/defaults', async (req, reply) => {
     const b = req.body ?? {};
     if (b.permission_mode !== undefined) {
       if (!['acceptEdits', 'default', 'plan', 'auto'].includes(b.permission_mode)) return reply.code(400).send({ error: 'modo inválido' });
@@ -178,6 +182,13 @@ export async function settingsRoutes(app: FastifyInstance) {
       const n = Number(b.task_budget_tokens);
       if (!(Number.isInteger(n) && n >= 1000)) return reply.code(400).send({ error: 'orçamento de tokens: número inteiro a partir de 1000' });
       await setSetting(app.pool, KEYS.taskBudgetTokens, String(n), req.user!.id);
+    }
+    // Teto semanal em USD (contas de chave de API, sem Admin API pra saber o teto real — ver pricing.ts).
+    if (b.usd_budget_weekly === null || b.usd_budget_weekly === 0) await deleteSetting(app.pool, KEYS.usdBudgetWeekly);
+    else if (b.usd_budget_weekly !== undefined) {
+      const n = Number(b.usd_budget_weekly);
+      if (!(Number.isFinite(n) && n > 0)) return reply.code(400).send({ error: 'teto semanal em USD: número maior que zero' });
+      await setSetting(app.pool, KEYS.usdBudgetWeekly, String(n), req.user!.id);
     }
     return { ok: true };
   });
