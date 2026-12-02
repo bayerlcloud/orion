@@ -1,8 +1,11 @@
 import type { Pool } from 'pg';
 import { randomBytes } from 'node:crypto';
-import { getValidAccessToken, type ClaudeSlot } from './claude/credentialsFile.js';
+import { getValidAccessToken, type ClaudeSlot as OauthSlot } from './claude/credentialsFile.js';
 
-export type { ClaudeSlot };
+/** 4 contas: A/B fazem login OAuth (`claude auth login`, com arquivo de credenciais e renovação
+ * automática, ver claude/credentialsFile.ts); C/D são só uma chave de API da Anthropic colada
+ * (`sk-ant-...`), sem login nem renovação — ver claudeSlotKind. */
+export type ClaudeSlot = 'a' | 'b' | 'c' | 'd';
 
 /** Tabela chave/valor da Central. Criada aqui (e não em migrations.ts) para não disputar o arquivo com outros agentes. */
 export async function ensureSettingsTable(pool: Pool): Promise<void> {
@@ -23,7 +26,10 @@ export const KEYS = {
   claudeToken: 'claude_oauth_token',
   /** Segunda conta Claude ("conta B"), token estático de `claude setup-token`. */
   claudeTokenB: 'claude_oauth_token_b',
-  /** Qual das duas contas ('a'|'b') alimenta as sessões agora. 'a' quando ausente. */
+  /** Contas C e D: chave de API da Anthropic colada direto (sem login, ver claudeSlotKind). */
+  claudeTokenC: 'claude_api_key_c',
+  claudeTokenD: 'claude_api_key_d',
+  /** Qual das 4 contas ('a'|'b'|'c'|'d') alimenta as sessões agora. 'a' quando ausente. */
   claudeActiveAccount: 'claude_active_account',
   defaultMode: 'claude_default_mode',
   defaultModel: 'claude_default_model',
@@ -58,36 +64,56 @@ export function maskToken(t: string | null): string | null {
 
 /** Chave de token estático (Postgres) de cada conta. */
 export function claudeTokenKey(slot: ClaudeSlot): string {
-  return slot === 'b' ? KEYS.claudeTokenB : KEYS.claudeToken;
+  if (slot === 'b') return KEYS.claudeTokenB;
+  if (slot === 'c') return KEYS.claudeTokenC;
+  if (slot === 'd') return KEYS.claudeTokenD;
+  return KEYS.claudeToken;
 }
 
-/** Conta ativa agora ('a'|'b'); 'a' é o padrão (compatível com instalações de uma conta só). */
-export async function getActiveClaudeSlot(pool: Pool): Promise<ClaudeSlot> {
-  return (await getSetting(pool, KEYS.claudeActiveAccount)) === 'b' ? 'b' : 'a';
+/** A/B: login OAuth normal (arquivo de credenciais, renovação automática). C/D: só chave de API
+ * colada, sem login nem arquivo — ver resolveClaudeToken. */
+export function claudeSlotKind(slot: ClaudeSlot): 'oauth' | 'apikey' {
+  return slot === 'c' || slot === 'd' ? 'apikey' : 'oauth';
 }
+
+/** Conta ativa agora ('a'|'b'|'c'|'d'); 'a' é o padrão (compatível com instalações de uma conta só). */
+export async function getActiveClaudeSlot(pool: Pool): Promise<ClaudeSlot> {
+  const v = await getSetting(pool, KEYS.claudeActiveAccount);
+  return v === 'b' || v === 'c' || v === 'd' ? v : 'a';
+}
+
+/** Marcador interno (nunca persistido, só passa de resolveClaudeToken pra sdkEnv na mesma chamada):
+ * diz pra sdkEnv que o valor é uma chave de API da Anthropic (`ANTHROPIC_API_KEY`), não o token OAuth
+ * do Claude Code (`CLAUDE_CODE_OAUTH_TOKEN`). Caractere de controle, nunca aparece num token de verdade. */
+const APIKEY_MARCA = '\u0000apikey\u0000';
 
 /** Token pronto pra usar da conta ATIVA: token estático (Postgres) se houver, senão a sessão de
  * login daquele slot (renovada sozinha, ver claude/credentialsFile.ts). É isto que todo turno/
  * agente real deve chamar, nunca `getSetting(pool, KEYS.claudeToken)` direto (isso ignoraria a
- * conta B quando ela for a ativa). */
+ * conta B/C/D quando ela for a ativa). */
 export async function resolveActiveClaudeToken(pool: Pool): Promise<string | null> {
   return resolveClaudeToken(pool, await getActiveClaudeSlot(pool));
 }
 
 /** Token pronto pra usar de uma conta específica (não necessariamente a ativa) — usado pelo teste
- * de conexão de cada conta nas Configurações. */
+ * de conexão de cada conta nas Configurações. Pra C/D (chave de API) devolve o valor marcado com
+ * `APIKEY_MARCA`, que só o `sdkEnv` abaixo entende; nunca grave isso em lugar nenhum. */
 export async function resolveClaudeToken(pool: Pool, slot: ClaudeSlot): Promise<string | null> {
   const staticToken = await getSetting(pool, claudeTokenKey(slot));
+  if (claudeSlotKind(slot) === 'apikey') return staticToken ? APIKEY_MARCA + staticToken : null;
   if (staticToken) return staticToken;
-  return getValidAccessToken({ slot });
+  return getValidAccessToken({ slot: slot as OauthSlot });
 }
 
-/** Ambiente para os processos do SDK: herda o do serviço e injeta o token, se houver. */
+/** Ambiente para os processos do SDK: herda o do serviço e injeta o token, se houver. Um token
+ * marcado com `APIKEY_MARCA` (contas C/D, ver resolveClaudeToken) vira `ANTHROPIC_API_KEY`; qualquer
+ * outro vira `CLAUDE_CODE_OAUTH_TOKEN` (contas A/B, login OAuth). */
 export function sdkEnv(token: string | null): Record<string, string> | undefined {
   if (!token) return undefined;
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
-  env.CLAUDE_CODE_OAUTH_TOKEN = token;
+  if (token.startsWith(APIKEY_MARCA)) env.ANTHROPIC_API_KEY = token.slice(APIKEY_MARCA.length);
+  else env.CLAUDE_CODE_OAUTH_TOKEN = token;
   return env;
 }
 
