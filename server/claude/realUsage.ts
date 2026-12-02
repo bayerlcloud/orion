@@ -1,5 +1,5 @@
 import type { Pool } from 'pg';
-import { claudeTokenKey, getActiveClaudeSlot, getSetting } from '../settings.js';
+import { claudeSlotKind, claudeTokenKey, getActiveClaudeSlot, getSetting } from '../settings.js';
 import { getValidAccessToken } from './credentialsFile.js';
 
 /**
@@ -87,7 +87,10 @@ async function tokenForUsageCall(pool: Pool): Promise<string | null> {
   // Sempre o uso da conta ATIVA (A ou B, ver server/settings.ts): mostrar limite da conta errada
   // confundiria mais do que ajudaria.
   const slot = await getActiveClaudeSlot(pool);
-  const fileToken = await getValidAccessToken({ slot });
+  // Contas C/D (chave de API, sem login) não têm `/api/oauth/usage`: é um endpoint OAuth do claude.ai,
+  // chave de API não carrega esse escopo. Sem percentual real pra elas — o proxy por custo assume.
+  if (claudeSlotKind(slot) === 'apikey') return null;
+  const fileToken = await getValidAccessToken({ slot: slot as 'a' | 'b' });
   if (fileToken) return fileToken;
   return getSetting(pool, claudeTokenKey(slot));
 }
