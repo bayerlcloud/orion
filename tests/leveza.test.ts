@@ -59,10 +59,10 @@ describe('leveza por sessão (12/11/2026)', () => {
 });
 
 describe('envLeve: contexto por mensagem', () => {
-  it('paridade com o plugin (26/11/2026): nenhuma variável do CLI é forçada; o env da sessão passa intacto', () => {
-    expect(ENV_LEVE).toEqual({});
+  it('compactação segue no padrão do CLI (26/11/2026); só os subagentes vão pro Haiku (02/12/2026); o env da sessão passa intacto', () => {
+    expect(ENV_LEVE).toEqual({ CLAUDE_CODE_SUBAGENT_MODEL: 'haiku' });
     const e = envLeve({ A: '1' });
-    expect(e).toEqual({ A: '1' });
+    expect(e).toEqual({ A: '1', CLAUDE_CODE_SUBAGENT_MODEL: 'haiku' });
     expect(e.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBeUndefined();
   });
 });

@@ -48,6 +48,14 @@ export function pgStore(pool: Pool): Store {
       if (patch.lastError !== undefined) add('last_error', patch.lastError);
       if (patch.model !== undefined) add('model', patch.model);
       await pool.query(`UPDATE claude_sessions SET ${sets.join(', ')} WHERE id = $1`, vals);
+      // Uso por turno, com a conta que processou (claude_turn_usage, migration 018): separado do
+      // acumulado da sessão porque este é POR CONTA — sem isso, o gasto em USD de uma chave de API
+      // nova (conta C/D) misturaria com o uso histórico da conta de login (ver claude/pricing.ts).
+      if (patch.tokens && (patch.tokens.input || patch.tokens.output) && patch.claudeSlot) {
+        await pool.query(
+          'INSERT INTO claude_turn_usage (session_id, slot, model, input_tokens, output_tokens) VALUES ($1, $2, $3, $4, $5)',
+          [sessionId, patch.claudeSlot, patch.turnModel ?? null, patch.tokens.input, patch.tokens.output]);
+      }
     },
     async createApproval(a) {
       await pool.query('INSERT INTO claude_approvals (id, session_id, tool_name, input) VALUES ($1, $2, $3, $4)',

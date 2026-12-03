@@ -373,6 +373,25 @@ const MIGRATIONS: { id: string; sql: string }[] = [
              AND EXISTS (SELECT 1 FROM claude_sessions s JOIN claude_events e ON e.session_id = s.id
                           WHERE s.project_id = p.id AND e.type = 'assistant' AND e.ts > now() - interval '30 days' AND e.payload::text LIKE '%mcp__cofre__%');`,
   },
+  {
+    // Uso por turno, com a conta Claude (slot A/B/C/D) que processou: claude_sessions.input_tokens/
+    // output_tokens são cumulativos da sessão inteira, sem saber qual conta gerou cada pedaço — sem
+    // isto, "gasto em USD" de uma chave de API nova (conta C/D) misturava com uso antigo da conta de
+    // login (ver claude/pricing.ts, routes/claude.ts "cost_usd").
+    id: '018_claude_turn_usage',
+    sql: `
+      CREATE TABLE IF NOT EXISTS claude_turn_usage (
+        id BIGSERIAL PRIMARY KEY,
+        session_id TEXT NOT NULL REFERENCES claude_sessions(id) ON DELETE CASCADE,
+        slot TEXT NOT NULL,
+        model TEXT,
+        input_tokens BIGINT NOT NULL DEFAULT 0,
+        output_tokens BIGINT NOT NULL DEFAULT 0,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS claude_turn_usage_slot_ts ON claude_turn_usage (slot, created_at DESC);
+    `,
+  },
 ];
 
 export async function migrate(pool: Pool): Promise<void> {

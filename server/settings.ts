@@ -34,6 +34,9 @@ export const KEYS = {
   defaultMode: 'claude_default_mode',
   defaultModel: 'claude_default_model',
   taskBudgetTokens: 'claude_task_budget_tokens',
+  /** Teto semanal em USD que o Danilo define à mão, pra virar barra quando a conta ativa é de chave
+   * de API (C/D) — sem Admin API key não dá pra saber o teto de verdade, então este é definido aqui. */
+  usdBudgetWeekly: 'claude_usd_budget_semanal',
   hostingerToken: 'hostinger_api_token',
   figmaClientId: 'figma_client_id',
   figmaClientSecret: 'figma_client_secret',
