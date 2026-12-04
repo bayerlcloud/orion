@@ -51,7 +51,7 @@ export const DEPLOY_LOCK = '/tmp/orion-deploys.lock';
  * o script roda num scope do gerente de usuário (`systemd-run --user --scope`: fora do cgroup do serviço,
  * mesmo env/cwd/stdio, exit code preservado — provado na c3 em 23/11) com teto próprio de memória e UM
  * deploy por vez (flock global). Só o `bash ./deploy.sh` (e smoke.sh/rollback.sh, ver rodarSmoke); git e o resto seguem direto.
- * Desligável com ORION_DEPLOY_ISOLADO=0. ponytail: teto fixo em 6G; vira meta do projeto se algum precisar de mais.
+ * Desligável com ORION_DEPLOY_ISOLADO=0. ponytail: teto fixo em 8G; vira meta do projeto se algum precisar de mais.
  */
 export function comandoIsolado(cmd: string, args: string[], cwd: string, o: { uid?: number; agora?: number; isolar?: boolean; env?: NodeJS.ProcessEnv } = {}): { cmd: string; args: string[]; unit: string | null; env: Record<string, string> } {
   const isolar = o.isolar ?? process.env.ORION_DEPLOY_ISOLADO !== '0';
@@ -69,7 +69,8 @@ export function comandoIsolado(cmd: string, args: string[], cwd: string, o: { ui
   env.DBUS_SESSION_BUS_ADDRESS ??= `unix:path=/run/user/${uid}/bus`;
   return {
     cmd: 'systemd-run',
-    args: ['--user', '--scope', '--quiet', `--unit=${unit}`, '--slice=orion-deploys.slice', '-p', 'MemoryMax=6G', '-p', 'MemoryHigh=5G', '-p', 'CPUWeight=50',
+    // Teto subiu de 6G/5G pra 8G/7G em 04/12: build do Brandspace estourava heap mesmo com swap sobrando (4 falhas seguidas, Guilherme).
+    args: ['--user', '--scope', '--quiet', `--unit=${unit}`, '--slice=orion-deploys.slice', '-p', 'MemoryMax=8G', '-p', 'MemoryHigh=7G', '-p', 'CPUWeight=50',
       ...cadeado, cmd, ...args],
     unit, env,
   };
