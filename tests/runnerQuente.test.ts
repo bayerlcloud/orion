@@ -189,3 +189,19 @@ describe('credencial do processo (token renovado ou conta trocada)', () => {
     await r.stop('c3');
   });
 });
+
+describe('restart do serviço', () => {
+  it('depois de encerrar(), o processo morrer não vira erro: a sessão fica running para a retomada', async () => {
+    const m = memStore();
+    let matar!: (e: Error) => void;
+    const fn: QueryFn = () => (async function* () { await new Promise((_, rej) => { matar = rej; }); })() as any;
+    const r = new Runner({ queryFn: fn, store: m.store, quenteMs: 60_000 });
+    r.startTurn({ ...base, sessionId: 'r1', prompt: 'um', isNew: true });
+    await until(() => !!matar);
+    r.encerrar();
+    matar(new Error('Claude Code process exited with code 143'));
+    await wait(40);
+    expect(m.sessions.get('r1')?.status).toBe('running');
+    expect(m.events.filter(e => e.type === 'error' || e.type === 'interrupted')).toEqual([]);
+  });
+});

@@ -1,7 +1,9 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { isSafeBranch } from './util.js';
+import { envDoGerente, pararScopes } from '../claude/isolamento.js';
 
 // Camada de git do kanban: sempre execFile (nunca shell), timeout curto, e todo caminho passa por
 // realpath antes de virar cwd. Nomes de branch/base passam por isSafeBranch — nada do usuário
@@ -184,6 +186,56 @@ export async function raizLimpa(repo: string): Promise<boolean> {
 
 export type TestResult = { skipped: boolean; ok: boolean; tail: string };
 
+/** Só o necessário para o npm rodar: o ambiente do Orion tem DATABASE_URL, SESSION_SECRET e NODE_ENV=production. */
+const ENV_TESTES = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'TMPDIR', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'];
+export function envDosTestes(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const limpo: Record<string, string> = { LC_ALL: 'C.UTF-8', GIT_TERMINAL_PROMPT: '0' };
+  for (const k of ENV_TESTES) { const v = env[k]; if (v !== undefined) limpo[k] = v; }
+  return limpo;
+}
+
+let seqTestes = 0;
+/**
+ * `npm test` em grupo de processos próprio e, havendo gerente de usuário, num scope fora do cgroup do
+ * serviço. Quando o npm sai (ou estoura o tempo) tudo que sobrou é morto: worker órfão segurava a saída
+ * aberta e ficava comendo memória (travou o Orion em 03/12/2026).
+ * ponytail: teto fixo de 4G; RuntimeMaxSec cobre o caso de o serviço morrer no meio.
+ */
+export function rodarIsolado(cmd: string, args: string[], cwd: string, timeout: number): Promise<Ran> {
+  const uid = process.getuid?.() ?? 0;
+  const usarScope = process.env.ORION_SESSAO_ISOLADA !== '0' && existsSync(`/run/user/${uid}/bus`);
+  const env = usarScope ? envDoGerente(envDosTestes(), uid) : envDosTestes();
+  const unidade = `orion-testes-${process.pid}-${++seqTestes}`;
+  const [exe, argv] = usarScope
+    ? ['systemd-run', ['--user', '--scope', '--quiet', '--collect', `--unit=${unidade}`, '-p', 'MemoryMax=4G', '-p', `RuntimeMaxSec=${Math.ceil(timeout / 1000) + 60}`, '--', cmd, ...args]] as const
+    : [cmd, args] as const;
+  return new Promise((resolve) => {
+    const filho = spawn(exe, argv, { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '', estourou = false;
+    filho.stdout.on('data', (d) => { stdout = tail(stdout + d, 64_000); });
+    filho.stderr.on('data', (d) => { stderr = tail(stderr + d, 64_000); });
+    const matar = () => {
+      try { if (filho.pid) process.kill(-filho.pid, 'SIGKILL'); } catch { /* grupo já vazio */ }
+      if (usarScope) void pararScopes(`${unidade}.scope`, env);
+    };
+    const timer = setTimeout(() => { estourou = true; matar(); }, timeout);
+    filho.on('exit', matar);
+    filho.on('error', (e) => { clearTimeout(timer); resolve({ code: 1, stdout, stderr: `${stderr}\n${e.message}` }); });
+    filho.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ code: estourou ? 1 : code ?? 1, stdout, stderr: estourou ? `${stderr}\ntestes passaram de ${Math.round(timeout / 60_000)} min e foram encerrados` : stderr });
+    });
+  });
+}
+
+let filaTestes: Promise<unknown> = Promise.resolve();
+/** Uma suíte por vez neste processo: as outras esperam a vez. */
+export function emFila<T>(f: () => Promise<T>): Promise<T> {
+  const r = filaTestes.then(f);
+  filaTestes = r.catch(() => {});
+  return r;
+}
+
 /** Roda `npm test` no worktree se houver script "test"; senão pula. Corta a saída no fim. */
 export async function runTests(worktreePath: string): Promise<TestResult> {
   const wtReal = await realpath(worktreePath).catch(() => null);
@@ -196,7 +248,7 @@ export async function runTests(worktreePath: string): Promise<TestResult> {
     hasTest = false;
   }
   if (!hasTest) return { skipped: true, ok: true, tail: 'sem script de testes — pulado' };
-  const r = await run('npm', ['test'], wtReal, TEST_TIMEOUT);
+  const r = await emFila(() => rodarIsolado('npm', ['test'], wtReal, TEST_TIMEOUT));
   return { skipped: false, ok: r.code === 0, tail: tail(`${r.stdout}\n${r.stderr}`).trim() };
 }
 

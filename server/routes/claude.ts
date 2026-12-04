@@ -364,8 +364,8 @@ export async function claudeRoutes(app: FastifyInstance) {
     const escaped = term.replace(/[\\%_]/g, c => `\\${c}`);
     const { rows } = await app.pool.query(
       `SELECT DISTINCT session_id FROM claude_events
-         WHERE type IN ('user', 'assistant') AND payload->>'parent_tool_use_id' IS NULL
-           AND payload->'message'->>'content' ILIKE $1
+         WHERE (type IN ('user', 'assistant') AND payload->>'parent_tool_use_id' IS NULL AND payload->'message'->>'content' ILIKE $1)
+            OR (type = 'user_prompt' AND payload->>'prompt' ILIKE $1)
          LIMIT 500`, [`%${escaped}%`]);
     return { sessionIds: rows.map(r => r.session_id as string) };
   });

@@ -17,6 +17,8 @@ export const LIMITE_SESSAO_MB = 50;
 export const LIMITE_COMPACTACOES = 10;
 export const LIMITE_TURNOS_CORTADOS = 5;
 export const LIMITE_QUEDAS = 0;
+// Normal é poucos MB; o vazamento do academix (30/11 e 03/12/2026) passou de 400 MB e travou uploads sem aviso.
+export const LIMITE_TCP_MB = 200;
 export const COOLDOWN_MS = 6 * 3600_000;
 
 export type Sinais = {
@@ -26,6 +28,7 @@ export type Sinais = {
   compactacoes: { id: string; v: number } | null;
   turnosCortados: number | null;
   quedas: number | null;
+  tcpMb?: number | null;
 };
 export type Alerta = { chave: string; texto: string };
 
@@ -44,7 +47,15 @@ export function avaliarSinais(s: Sinais): Alerta[] {
     a.push({ chave: "turnos_cortados", texto: `${s.turnosCortados} turnos cortados por restart em 24 h (limite ${LIMITE_TURNOS_CORTADOS}). Evitar restarts e deploys em horário de uso.` });
   if (s.quedas !== null && s.quedas > LIMITE_QUEDAS)
     a.push({ chave: "quedas", texto: `orion-central caiu ${s.quedas} vez(es) em 24 h por heap/dump (limite ${LIMITE_QUEDAS}). Ver journalctl -u orion-central e o RSS do painel.` });
+  if (s.tcpMb != null && s.tcpMb > LIMITE_TCP_MB)
+    a.push({ chave: "tcp", texto: `Memória de rede (TCP) em ${s.tcpMb.toFixed(0)} MB (limite ${LIMITE_TCP_MB} MB): uploads e telas vão ficar lentos. Ver \`ss -tnmp\` e reiniciar o serviço que está segurando conexões.` });
   return a;
+}
+
+/** Páginas de 4 KB da linha "TCP:" do /proc/net/sockstat, em MB. */
+export function tcpMbDe(sockstat: string): number | null {
+  const m = sockstat.match(/^TCP:.*\bmem (\d+)/m);
+  return m ? (Number(m[1]) * 4) / 1024 : null;
 }
 
 /** Cooldown por chave: `ultimo` é o epoch ms do último envio (ou null/NaN). */
@@ -86,7 +97,8 @@ async function lerSinais(pool: Pool): Promise<Sinais> {
     const { stdout } = await sh("journalctl", ["-u", "orion-central", "--since", "-24h", "-q", "--no-pager", "-g", "Reached heap limit"]);
     return stdout.split("\n").filter((l) => /Reached heap limit/.test(l)).length;
   });
-  return { rssGb, swapPct, sessaoMb, compactacoes, turnosCortados, quedas };
+  const tcpMb = await tenta(async () => tcpMbDe(await readFile("/proc/net/sockstat", "utf8")));
+  return { rssGb, swapPct, sessaoMb, compactacoes, turnosCortados, quedas, tcpMb };
 }
 
 /** Roda um ciclo: coleta, filtra por cooldown, envia e grava o horário só se o envio deu certo. Nunca lança. */

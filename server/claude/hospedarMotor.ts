@@ -38,11 +38,10 @@ export async function hospedarMotor(o: OpcoesHospedagem): Promise<{ motor: Motor
   const envGerente = envDoGerente(envStrings(), process.getuid?.() ?? 0);
   const pararSessoes = () => pararScopes('orion-sessao-*', envGerente, o.log);
   await pararSessoes();
-  const aoTerm = () => { void pararSessoes().finally(() => process.exit(0)); };
-  process.once('SIGTERM', aoTerm);
-
   const store = pgStore(o.pool);
   const runner = new Runner({ queryFn: queryFn ?? query, store, log: o.log });
+  const aoTerm = () => { runner.encerrar(); void pararSessoes().finally(() => process.exit(0)); };
+  process.once('SIGTERM', aoTerm);
   const motor = new MotorLocal({ runner, pool: o.pool, fila: new FilaIntegracao(), log: o.log });
   const retomada = await iniciarRetomada({ pool: o.pool, motor, store, log: o.log });
   return {

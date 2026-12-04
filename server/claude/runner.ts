@@ -305,6 +305,8 @@ export class Runner {
   private maxQuentes: number;
   /** Processos quentes OCIOSOS (sem turno), por sessão: pra fechar o mais antigo quando passa do teto. */
   private quentes = new Map<string, { desde: number; fechar: () => void }>();
+  /** Serviço saindo (deploy/restart): o fim dos processos não é erro de turno. Ver encerrar(). */
+  private encerrando = false;
   constructor(private deps: { queryFn: QueryFn; store: Store; permissionTimeoutMs?: number; log?: (msg: string) => void; maxTurnosConcorrentes?: number; turnoOciosoMs?: number; quenteMs?: number; maxQuentes?: number; /** Parar/watchdog: derruba o scope da sessão (filhos órfãos do claude). Injetável nos testes. */ pararScope?: (sessionId: string, env: Record<string, string>) => void }) {
     this.semaforo = new Semaforo(deps.maxTurnosConcorrentes ?? 3);
     this.turnoOciosoMs = deps.turnoOciosoMs ?? TURNO_OCIOSO_MS_PADRAO;
@@ -563,6 +565,15 @@ export class Runner {
     this.emit(id, { type: 'message', message: { type: 'user', message: { role: 'user', content: text, ...(attachNote.length ? { attachments: attachNote } : {}) }, parent_tool_use_id: null, session_id: id } as unknown as SDKMessage });
   }
 
+  /**
+   * Chamado no SIGTERM, ANTES de derrubar os processos: as sessões em turno continuam 'running'/'waiting'
+   * no banco e a retomada do próximo boot as religa (antes viravam "exited with code 143" e ficavam paradas).
+   */
+  encerrar(): void {
+    this.encerrando = true;
+    for (const l of this.live.values()) l.queue = [];
+  }
+
   async stop(id: string): Promise<void> {
     const l = this.get(id);
     l.queue = [];
@@ -808,7 +819,7 @@ export class Runner {
         }
       }
     } catch (e: any) {
-      if (c.emTurno) {
+      if (this.encerrando) { /* saindo: nada a gravar */ } else if (c.emTurno) {
         const interrupted = abort.signal.aborted;
         const msg = interrupted
           ? (watchdogDisparado ? `Turno sem nenhuma atividade por ${Math.round(this.turnoOciosoMs / 60_000)} min; interrompido automaticamente` : 'Interrompido pelo usuário')
@@ -850,7 +861,7 @@ export class Runner {
       // timer de ocioso e mensagem chegando no mesmo instante).
       if (l.query === (q as unknown as Query)) { l.query = null; l.abort = null; l.turno = null; l.ciclo = null; }
       if (l.entrada === entrada) { entrada?.fechar(); l.entrada = null; }
-      if (!l.ciclo && !c.substituido) {
+      if (!l.ciclo && !c.substituido && !this.encerrando) {
         const next = l.queue.shift();
         if (next) void this.run({ ...next, isNew: false });
         else if (c.sucesso && c.semTexto && !c.text.includes(CUTUCAO)) void this.run({ ...c.p, isNew: false, prompt: `[Orion] ${CUTUCAO}` });
@@ -862,6 +873,7 @@ export class Runner {
   private async encerrarTurno(id: string, l: Live, c: Ciclo): Promise<void> {
     c.emTurno = false;
     c.pararWatchdog();
+    if (this.encerrando) return;
     const ok = c.fim ? false : c.ok;
     const status: SessionStatus = c.fim ? (c.fim.tipo === 'interrupted' ? 'idle' : 'error') : (ok ? 'idle' : 'error');
     const lastError = c.fim ? c.fim.msg : (ok ? null : (l.stderr.slice(-3).join('\n') || 'erro'));
@@ -878,6 +890,7 @@ export class Runner {
   /** Result final de um turno: encerra e decide o que o processo faz — próximo da fila, cutucão, ficar quente ou fechar. */
   private async fecharTurno(id: string, l: Live, entrada: Entrada, c: Ciclo): Promise<void> {
     await this.encerrarTurno(id, l, c);
+    if (this.encerrando) return;
     if (this.quenteMs <= 0) { entrada.fechar(); return; } // modo antigo: processo por turno (o finally cuida da fila/cutucão)
     const next = l.queue.shift();
     if (next) { void this.iniciarTurnoQuente(l, next); return; }

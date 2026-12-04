@@ -271,7 +271,8 @@ const Explorer = forwardRef<ExplorerHandle, Props>(function Explorer(props, ref)
 
   // git de tempos em tempos (as sessões do Claude mexem nos arquivos por fora)
   useEffect(() => {
-    const tick = () => { if (document.visibilityState === 'visible') for (const r of roots) if (r.exists) loadGit(r.id); };
+    // Só os projetos abertos na árvore: consultar todos a cada 30 s custava ~4 h de servidor por semana.
+    const tick = () => { if (document.visibilityState === 'visible') for (const r of roots) if (r.exists && expandedRef.current.has(keyOf(r.id, ''))) loadGit(r.id); };
     const id = window.setInterval(tick, 30_000);
     window.addEventListener('focus', tick);
     return () => { window.clearInterval(id); window.removeEventListener('focus', tick); };

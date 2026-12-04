@@ -60,6 +60,7 @@ export async function conectorRoutes(app: FastifyInstance) {
   app.route<{ Params: { nome: string; '*': string } }>({
     method: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
     url: '/conector/:nome/*',
+    bodyLimit: 30 * 1024 * 1024, // áudio em base64 para APIs do Google passa de 1 MB (o padrão)
     handler: async (req, reply) => {
       if (!ehPedidoLocal(req.socket.remoteAddress, req.headers['x-forwarded-for'])) return reply.code(403).send({ error: 'o conector só aceita chamadas locais (de dentro da c3)' });
       const url = req.raw.url ?? '';
