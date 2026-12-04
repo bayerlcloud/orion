@@ -21,7 +21,7 @@ import { confirmar, perguntar } from '../dialogo';
 import Fibra from '../Fibra';
 import { BotaoDitado, juntarDitado, useDitado } from './Ditado';
 import { IcoPainelDireito, useOrionPanel } from '../OrionPanel';
-import { avisarFimTurno } from './notify';
+import { avisarEsperando, avisarFimTurno, novasEsperando } from './notify';
 import { chaveRascunho } from './rascunho';
 
 /** `worktreeName`: rascunho do nome digitado no seletor "Worktree" do compositor (ver Composer.tsx,
@@ -254,6 +254,12 @@ export default function ClaudePage() {
     const t = setInterval(() => { void refreshSessions(); void refreshUsage(); }, 8000);
     return () => { alive = false; clearInterval(t); };
   }, [refreshSessions, refreshUsage, refreshGroups, refreshStyles]);
+
+  // Pedido de permissão ou pergunta parado: avisa quem não está olhando (a lista atualiza a cada 8 s).
+  const avisadasRef = useRef(new Set<string>());
+  useEffect(() => {
+    for (const s of novasEsperando(sessions, meId, document.hidden ? null : activeId, avisadasRef.current)) avisarEsperando(s.id, s.title);
+  }, [sessions, meId, activeId]);
 
   // Sempre que as abas abertas mudam, lembra por usuário (sobrevive a reload/troca de dispositivo).
   // Pula o PUT quando nada mudou de fato (ex.: a lista acabou de chegar de outra guia).
@@ -688,8 +694,8 @@ export default function ClaudePage() {
     catch (e: any) { setErro(e.message); }
   }
   async function decide(approvalId: string, d: 'allow' | 'allow_always' | 'deny' | 'answer', msg?: string) {
-    if (!activeId) return;
-    try { await claudeApi.permission(activeId, { approval_id: approvalId, decision: d, message: msg }); } catch (e: any) { setErro(e.message); }
+    if (!activeId) return false;
+    try { await claudeApi.permission(activeId, { approval_id: approvalId, decision: d, message: msg }); return true; } catch (e: any) { setErro(e.message); return false; }
   }
   async function stop() { if (activeId && !isDraft(activeId)) { try { await claudeApi.stop(activeId); } catch (e: any) { setErro(e.message); } } }
   /**

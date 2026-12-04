@@ -165,7 +165,13 @@ export type TurnParams = {
    * o uso por conta (claude_turn_usage) pra calcular gasto em USD só da chave de API, sem misturar
    * com o uso histórico da conta de login (ver claude/pricing.ts). */
   claudeSlot?: string;
+  /** Monta de novo, com a credencial de agora, o pedido de retomada de um turno que morreu por acesso revogado ou vencido. */
+  remontar?: () => Promise<TurnParams>;
 };
+
+/** Credencial que o processo do CLI recebe no ambiente ao abrir: ele não a troca depois. */
+const credencialDe = (env?: Record<string, string>) => `${env?.CLAUDE_CODE_OAUTH_TOKEN ?? ''}|${env?.ANTHROPIC_API_KEY ?? ''}`;
+const FALHA_DE_ACESSO = /Failed to authenticate|API Error: 401/;
 
 /**
  * Entrada viva do query() (modo streaming do SDK): mensagem nova durante o turno entra direto no
@@ -251,6 +257,9 @@ type Ciclo = {
   /** Id real do modelo que respondeu (de `system`/`init`, ver `m.model`) — usado pra precificar o uso por conta (claude/pricing.ts). */
   modelReal?: string;
   quenteTimer: NodeJS.Timeout | null;
+  /** Ver credencialDe: processo com credencial diferente da do turno novo não é reaproveitado. */
+  credencial: string;
+  substituido?: boolean;
   rearmarWatchdog: () => void;
   pararWatchdog: () => void;
   /** O que o processo tem aplicado agora (opções do 1º turno + setters ao vivo): turno novo com valor diferente chama o control method. */
@@ -296,6 +305,8 @@ export class Runner {
   private maxQuentes: number;
   /** Processos quentes OCIOSOS (sem turno), por sessão: pra fechar o mais antigo quando passa do teto. */
   private quentes = new Map<string, { desde: number; fechar: () => void }>();
+  /** Serviço saindo (deploy/restart): o fim dos processos não é erro de turno. Ver encerrar(). */
+  private encerrando = false;
   constructor(private deps: { queryFn: QueryFn; store: Store; permissionTimeoutMs?: number; log?: (msg: string) => void; maxTurnosConcorrentes?: number; turnoOciosoMs?: number; quenteMs?: number; maxQuentes?: number; /** Parar/watchdog: derruba o scope da sessão (filhos órfãos do claude). Injetável nos testes. */ pararScope?: (sessionId: string, env: Record<string, string>) => void }) {
     this.semaforo = new Semaforo(deps.maxTurnosConcorrentes ?? 3);
     this.turnoOciosoMs = deps.turnoOciosoMs ?? TURNO_OCIOSO_MS_PADRAO;
@@ -477,6 +488,8 @@ export class Runner {
   /** Começa um turno num processo quente ocioso: mesma sequência de run() (status, eco, semáforo, gancho) e a mensagem vai pela entrada viva. */
   private async iniciarTurnoQuente(l: Live, p: TurnParams): Promise<void> {
     const c = l.ciclo!; const id = p.sessionId;
+    // Conta trocada ou acesso renovado (o antigo é revogado na hora): abre outro processo, com resume.
+    if (c.credencial !== credencialDe(p.env)) { this.descartarProcesso(id, l); void this.run({ ...p, isNew: false }); return; }
     const { text, attachments } = normalizar(p.prompt);
     // Sem este catch uma falha aqui (ex.: banco) era rejeição não tratada e derrubava o painel inteiro (27/11/2026).
     let pegou = false;
@@ -490,6 +503,24 @@ export class Runner {
       await this.deps.store.appendEvent(id, 'error', { message: msg }).catch(() => {});
       await this.setStatus(id, 'error', { lastError: msg }).catch(() => {});
     }
+  }
+
+  /** Solta o processo quente sem deixar o `finally` dele mexer no que vier depois. */
+  private descartarProcesso(id: string, l: Live): void {
+    const c = l.ciclo!; const entrada = l.entrada;
+    c.substituido = true;
+    if (c.quenteTimer) { clearTimeout(c.quenteTimer); c.quenteTimer = null; }
+    this.quentes.delete(id);
+    l.ciclo = null; l.query = null; l.abort = null; l.turno = null; l.entrada = null;
+    entrada?.fechar();
+  }
+
+  /** Turno morreu por falha de acesso: se a credencial de agora é outra, enfileira a retomada. Mesma credencial = problema de verdade, o erro fica na tela. */
+  private async retomarComAcessoNovo(id: string, l: Live, c: Ciclo): Promise<void> {
+    const novo = await c.p.remontar?.().catch((e) => { this.deps.log?.(`sessão ${id}: remontar após falha de acesso falhou: ${e instanceof Error ? e.message : e}`); return null; });
+    if (!novo || credencialDe(novo.env) === c.credencial) return;
+    this.aviso(id, 'O acesso do Claude mudou no meio da resposta. Retomando de onde parou.');
+    l.queue.push({ ...novo, isNew: false, semEco: true, compactarAntes: false });
   }
 
   private async iniciarTurnoQuente2(l: Live, p: TurnParams, c: Ciclo, id: string, text: string, attachments: Attachment[], pegou: () => void): Promise<void> {
@@ -532,6 +563,15 @@ export class Runner {
     const attachNote = attachments.map(a => ({ kind: a.kind, name: a.name, media_type: a.media_type, path: a.path }));
     await this.deps.store.appendEvent(id, 'user_prompt', { prompt: text, ...(attachNote.length ? { attachments: attachNote } : {}) });
     this.emit(id, { type: 'message', message: { type: 'user', message: { role: 'user', content: text, ...(attachNote.length ? { attachments: attachNote } : {}) }, parent_tool_use_id: null, session_id: id } as unknown as SDKMessage });
+  }
+
+  /**
+   * Chamado no SIGTERM, ANTES de derrubar os processos: as sessões em turno continuam 'running'/'waiting'
+   * no banco e a retomada do próximo boot as religa (antes viravam "exited with code 143" e ficavam paradas).
+   */
+  encerrar(): void {
+    this.encerrando = true;
+    for (const l of this.live.values()) l.queue = [];
   }
 
   async stop(id: string): Promise<void> {
@@ -672,7 +712,7 @@ export class Runner {
     let watchdogTimer: NodeJS.Timeout | null = null;
     const c: Ciclo = {
       p, text, turno, emTurno: true, ok: false, turns: 0, tokens: undefined, semTexto: false, sucesso: false, fim: null,
-      partialText: '', partialThinking: '', tarefasFundo: 0, quenteTimer: null,
+      partialText: '', partialThinking: '', tarefasFundo: 0, quenteTimer: null, credencial: credencialDe(p.env),
       rearmarWatchdog: () => {
         if (watchdogTimer) clearTimeout(watchdogTimer);
         watchdogTimer = setTimeout(() => { watchdogDisparado = true; abort.abort(); }, this.turnoOciosoMs);
@@ -771,12 +811,15 @@ export class Runner {
           // outro result, que chega aqui com `background_tasks_changed` já em zero.
           // ponytail: subagente que nunca termina deixa a sessão em 'running' até o Stop do usuário.
           const temFila = (m as { queued_turn_count?: number }).queued_turn_count! > 0;
-          if (!temFila && c.tarefasFundo === 0) await this.fecharTurno(id, l, entrada, c);
+          if (!temFila && c.tarefasFundo === 0) {
+            if (m.is_error && !l.queue.length && FALHA_DE_ACESSO.test(String((m as { result?: unknown }).result))) await this.retomarComAcessoNovo(id, l, c);
+            await this.fecharTurno(id, l, entrada, c);
+          }
           else if (!temFila) this.deps.log?.(`sessão ${id}: result com ${c.tarefasFundo} subagente(s) em background; entrada segue aberta`);
         }
       }
     } catch (e: any) {
-      if (c.emTurno) {
+      if (this.encerrando) { /* saindo: nada a gravar */ } else if (c.emTurno) {
         const interrupted = abort.signal.aborted;
         const msg = interrupted
           ? (watchdogDisparado ? `Turno sem nenhuma atividade por ${Math.round(this.turnoOciosoMs / 60_000)} min; interrompido automaticamente` : 'Interrompido pelo usuário')
@@ -807,7 +850,7 @@ export class Runner {
       if (abort.signal.aborted && iso && 'env' in iso) (this.deps.pararScope ?? ((sid, env) => void pararScopes(`${unidadeDaSessao(sid)}-*`, env, this.deps.log)))(id, iso.env);
       c.pararWatchdog();
       if (c.quenteTimer) clearTimeout(c.quenteTimer);
-      this.quentes.delete(id);
+      if (!c.substituido) this.quentes.delete(id);
       // close() libera os MCPs em processo e os callbacks da Query mais cedo (sdk.d.ts); o processo
       // `claude` em si e seus filhos stdio o próprio SDK encerra ao drenar o generator — o reaper
       // (orion-prisma-reaper.timer) cobre o que ainda assim fica órfão.
@@ -818,7 +861,7 @@ export class Runner {
       // timer de ocioso e mensagem chegando no mesmo instante).
       if (l.query === (q as unknown as Query)) { l.query = null; l.abort = null; l.turno = null; l.ciclo = null; }
       if (l.entrada === entrada) { entrada?.fechar(); l.entrada = null; }
-      if (!l.ciclo) {
+      if (!l.ciclo && !c.substituido && !this.encerrando) {
         const next = l.queue.shift();
         if (next) void this.run({ ...next, isNew: false });
         else if (c.sucesso && c.semTexto && !c.text.includes(CUTUCAO)) void this.run({ ...c.p, isNew: false, prompt: `[Orion] ${CUTUCAO}` });
@@ -830,6 +873,7 @@ export class Runner {
   private async encerrarTurno(id: string, l: Live, c: Ciclo): Promise<void> {
     c.emTurno = false;
     c.pararWatchdog();
+    if (this.encerrando) return;
     const ok = c.fim ? false : c.ok;
     const status: SessionStatus = c.fim ? (c.fim.tipo === 'interrupted' ? 'idle' : 'error') : (ok ? 'idle' : 'error');
     const lastError = c.fim ? c.fim.msg : (ok ? null : (l.stderr.slice(-3).join('\n') || 'erro'));
@@ -846,6 +890,7 @@ export class Runner {
   /** Result final de um turno: encerra e decide o que o processo faz — próximo da fila, cutucão, ficar quente ou fechar. */
   private async fecharTurno(id: string, l: Live, entrada: Entrada, c: Ciclo): Promise<void> {
     await this.encerrarTurno(id, l, c);
+    if (this.encerrando) return;
     if (this.quenteMs <= 0) { entrada.fechar(); return; } // modo antigo: processo por turno (o finally cuida da fila/cutucão)
     const next = l.queue.shift();
     if (next) { void this.iniciarTurnoQuente(l, next); return; }

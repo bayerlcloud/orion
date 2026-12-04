@@ -346,11 +346,14 @@ export default function Composer({ onSend, onStop, running, mode, onMode, effort
     window.addEventListener('online', h);
     return () => window.removeEventListener('online', h);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  const [micBusy, setMicBusy] = useState(false);
-  /** % do áudio já no servidor enquanto a transcrição espera a subida (null = não está subindo). */
-  const [micProgresso, setMicProgresso] = useState<number | null>(null);
+  /** Transcrições em andamento POR SESSÃO → % do áudio já no servidor (null = não está subindo). A caixa é
+   * uma só pra todas as sessões: estado global fazia o asterisco/spinner de uma aparecer na outra (03/12/2026). */
+  const [micFila, setMicFila] = useState<Record<string, number | null>>({});
+  const micBusy = (sessionId ?? '') in micFila;
+  const micProgresso = micFila[sessionId ?? ''] ?? null;
   const [micRecording, setMicRecording] = useState(false);
-  const [micError, setMicError] = useState<string>();
+  const [micErro, setMicError] = useState<{ sessao: string; msg: string }>();
+  const micError = micErro && micErro.sessao === (sessionId ?? '') ? micErro.msg : undefined;
   // Nó real do marcador de ditado inserido no campo (ver insertMarkerEl acima) — guardado pra tirar
   // de lá na hora certa, qualquer caminho que a gravação termine (sucesso, erro, cancelada).
   const micMarkerElRef = useRef<HTMLSpanElement | null>(null);
@@ -363,7 +366,7 @@ export default function Composer({ onSend, onStop, running, mode, onMode, effort
   // até o usuário mudar a permissão no navegador; diferente de um erro passageiro.
   const [micDenied, setMicDenied] = useState(false);
   const micRecorderRef = useRef<{ rec: MediaRecorder; stream: MediaStream; cancelled: boolean; session?: string; done: Promise<void> } | null>(null);
-  const micPendingRef = useRef<Promise<void> | null>(null);
+  const micPendingRef = useRef(new Map<string, Promise<void>>());
   // Texto antes/depois do cursor no INÍCIO da gravação, mais o texto final já acumulado nesta
   // gravação — `composeDictationText` sempre recalcula a partir daqui, nunca do valor atual do campo
   // (ver limitação documentada em mapper.ts: digitar durante o ditado pode ser sobrescrito).
@@ -391,7 +394,7 @@ export default function Composer({ onSend, onStop, running, mode, onMode, effort
   useEffect(() => {
     const soAqui = (l: Pending[]) => l.some(a => a.file && !a.uploaded);
     const h = (e: BeforeUnloadEvent) => {
-      if (soAqui(attachmentsRef.current) || [...draftsRef.current.values()].some(d => soAqui(d.attachments)) || micRecorderRef.current || micPendingRef.current) { e.preventDefault(); e.returnValue = ''; }
+      if (soAqui(attachmentsRef.current) || [...draftsRef.current.values()].some(d => soAqui(d.attachments)) || micRecorderRef.current || micPendingRef.current.size) { e.preventDefault(); e.returnValue = ''; }
     };
     window.addEventListener('beforeunload', h);
     return () => window.removeEventListener('beforeunload', h);
@@ -454,10 +457,13 @@ export default function Composer({ onSend, onStop, running, mode, onMode, effort
 
   async function send() {
     // Enviar gravando (ou transcrevendo): para o microfone, espera o texto entrar e envia junto.
-    if (micRecorderRef.current || micPendingRef.current) {
-      const pending = micRecorderRef.current?.done ?? micPendingRef.current;
+    // Só o áudio DESTA sessão. Trocou de sessão enquanto esperava: não envia nada (o texto fica no rascunho dela).
+    const sidAudio = sessionRef.current;
+    const pending = micRecorderRef.current?.done ?? micPendingRef.current.get(sidAudio ?? '');
+    if (pending) {
       stopMic();
       await pending;
+      if (sessionRef.current !== sidAudio) return;
     }
     const raw = textRef.current;
     const t = promptFromMd(raw).trim();
@@ -551,7 +557,8 @@ export default function Composer({ onSend, onStop, running, mode, onMode, effort
     try { if (cur.rec.state !== 'inactive') cur.rec.stop(); } catch { /* já parado */ }
   }
   async function startMic() {
-    if (!micSupported || micDenied || micBusy) return;
+    const sessao = sessionRef.current;
+    if (!micSupported || micDenied || micPendingRef.current.has(sessao ?? '')) return;
     const el = ta.current;
     if (el?.el) { micMarkerElRef.current = insertMarkerEl(el.el, el.getSelection().start); setMicDictating(true); }
     setMicError(undefined);
@@ -560,16 +567,22 @@ export default function Composer({ onSend, onStop, running, mode, onMode, effort
     catch (e) {
       const name = (e as { name?: string }).name;
       if (name === 'NotAllowedError' || name === 'SecurityError') setMicDenied(true);
-      else setMicError('Não foi possível abrir o microfone');
+      else setMicError({ sessao: sessao ?? '', msg: 'Não foi possível abrir o microfone' });
+      removeMarkerEl();
       return;
     }
+    // Trocou de sessão enquanto o navegador abria o microfone: não grava na sessão errada.
+    if (sessionRef.current !== sessao) { stream.getTracks().forEach(t => t.stop()); removeMarkerEl(); return; }
+    // O marcador é desta gravação: quando ela terminar, só ele sai (outra sessão pode ter o seu).
+    const marcador = micMarkerElRef.current;
+    const largarMarcador = () => { if (micMarkerElRef.current === marcador) removeMarkerEl(); else marcador?.remove(); };
     const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'].find(t => MediaRecorder.isTypeSupported?.(t)) ?? '';
     // 24 kbps mono: voz fica nítida pro Whisper e o arquivo 5x menor (padrão do navegador ~128 kbps;
     // a 27 KB/s de subida, 1 min de áudio levava 37 s pra subir — achado de 12/11/2026).
     const rec = new MediaRecorder(stream, { ...(mime ? { mimeType: mime } : {}), audioBitsPerSecond: 24000 });
     const chunks: Blob[] = [];
     let finish!: () => void;
-    const entry = { rec, stream, cancelled: false, session: sessionRef.current, done: new Promise<void>(r => { finish = r; }) };
+    const entry = { rec, stream, cancelled: false, session: sessao, done: new Promise<void>(r => { finish = r; }) };
     const type0 = mime || 'audio/webm';
     const ext = type0.includes('mp4') ? 'm4a' : type0.includes('ogg') ? 'ogg' : 'webm';
     // Pedaços sobem ENQUANTO grava, na ordem (uma promessa encadeada). Se algum falhar, cai pro modo
@@ -589,19 +602,20 @@ export default function Composer({ onSend, onStop, running, mode, onMode, effort
     };
     rec.onstop = async () => {
       stream.getTracks().forEach(t => t.stop());
-      if (entry.cancelled) { removeMarkerEl(); finish(); return; }
-      micPendingRef.current = entry.done;
+      if (entry.cancelled) { largarMarcador(); finish(); return; }
+      const chave = entry.session ?? '';
+      micPendingRef.current.set(chave, entry.done);
       const type = rec.mimeType || type0;
-      setMicBusy(true);
-      setMicProgresso(bytesGravados ? Math.round(bytesSubidos / bytesGravados * 100) : null);
+      const progresso = (n: number | null) => setMicFila(f => ({ ...f, [chave]: n }));
+      progresso(bytesGravados ? Math.round(bytesSubidos / bytesGravados * 100) : null);
       try {
         const transcrever = async () => {
           const ok = await fila;
           if (ok && seq > 0) {
-            setMicProgresso(100);
+            progresso(100);
             try { return await claudeApi.transcribeFim(gravId, `ditado.${ext}`); } catch { /* servidor não achou a gravação: manda inteira */ }
           }
-          return claudeApi.transcribe(new Blob(chunks, { type }), `ditado.${ext}`, (e, t) => setMicProgresso(Math.round(e / Math.max(t, 1) * 100)));
+          return claudeApi.transcribe(new Blob(chunks, { type }), `ditado.${ext}`, (e, t) => progresso(Math.round(e / Math.max(t, 1) * 100)));
         };
         const r = await transcrever();
         // Trocou de aba enquanto gravava/transcrevia: o ditado vai para o rascunho da aba de origem.
@@ -617,13 +631,13 @@ export default function Composer({ onSend, onStop, running, mode, onMode, effort
           return;
         }
         // Insere onde está o marcador, no texto ATUAL (o que foi digitado enquanto transcrevia fica).
-        const root = ta.current?.el, marker = micMarkerElRef.current;
+        const root = ta.current?.el, marker = marcador;
         if (r.text && root && marker?.isConnected) {
           const around = (start: boolean) => { const rg = document.createRange(); rg.selectNodeContents(root); if (start) rg.setEndBefore(marker); else rg.setStartAfter(marker); return rg.toString(); };
           const before = around(true), after = around(false);
           const composed = composeDictationText(before, after, r.text, '');
           marker.replaceWith(document.createTextNode(composed.value.slice(before.length, composed.value.length - after.length)));
-          micMarkerElRef.current = null;
+          removeMarkerEl();
           const value = serializeMd(root);
           textRef.current = value;
           setText(value);
@@ -633,8 +647,8 @@ export default function Composer({ onSend, onStop, running, mode, onMode, effort
           textRef.current = composed.value;
           setText(composed.value);
         }
-      } catch (err) { setMicError((err as Error).message || 'Falha ao transcrever'); }
-      finally { setMicBusy(false); setMicProgresso(null); removeMarkerEl(); micPendingRef.current = null; finish(); }
+      } catch (err) { setMicError({ sessao: chave, msg: (err as Error).message || 'Falha ao transcrever' }); }
+      finally { setMicFila(({ [chave]: _, ...resto }) => resto); largarMarcador(); micPendingRef.current.delete(chave); finish(); }
     };
     micRecorderRef.current = entry;
     rec.start(3000); // um pedaço a cada 3 s (ver ondataavailable)
@@ -649,7 +663,7 @@ export default function Composer({ onSend, onStop, running, mode, onMode, effort
   // do PlainInput, que ele liga) ficava "invadindo" o campo da sessão nova até a resposta do
   // servidor voltar (achado pelo Danilo, 10/11/2026). O resultado da transcrição continua indo
   // pro rascunho da sessão certa (ver checagem `entry.session !== sessionRef.current` no onstop).
-  useEffect(() => { if (micRecorderRef.current) { stopMic(); removeMarkerEl(); } }, [sessionId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { stopMic(); removeMarkerEl(); }, [sessionId]); // eslint-disable-line react-hooks/exhaustive-deps
   // Desmontagem: nunca deixa o microfone do navegador "preso" ligado.
   useEffect(() => () => { stopMic(true); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // Atalho de teclado ⌘D/Ctrl+D — mesmo achado na extensão real (`micTooltipShortcut`, função `j11()`

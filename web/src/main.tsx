@@ -50,6 +50,14 @@ document.addEventListener('click', e => {
   if (a && a.origin !== location.origin && /^https?:$/.test(a.protocol)) { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
 }, true);
 
+// Depois de uma publicação os pedaços antigos da tela somem: recarrega (no máximo 1 vez por minuto) em vez de travar.
+window.addEventListener('vite:preloadError', e => {
+  if (Date.now() - Number(sessionStorage.getItem('orion-recarregou') || 0) < 60_000) return;
+  sessionStorage.setItem('orion-recarregou', String(Date.now()));
+  e.preventDefault();
+  location.reload();
+});
+
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <ErrorBoundary>
