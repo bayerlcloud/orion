@@ -32,5 +32,11 @@ describe('token do Claude', () => {
     const e = sdkEnv('sk-ant-teste')!;
     expect(e.CLAUDE_CODE_OAUTH_TOKEN).toBe('sk-ant-teste');
     expect(e.PATH).toBe(process.env.PATH);
+    expect(e.CLAUDE_CODE_OAUTH_SCOPES).toBeUndefined();
+  });
+  it('env leva os escopos da sessão OAuth (sem isso o CLI assume user:inference e não busca os conectores claude.ai)', () => {
+    const e = sdkEnv('sk-ant-oat01-teste', ['user:inference', 'user:mcp_servers'])!;
+    expect(e.CLAUDE_CODE_OAUTH_SCOPES).toBe('user:inference user:mcp_servers');
+    expect(sdkEnv('sk-ant-oat01-teste', [])!.CLAUDE_CODE_OAUTH_SCOPES).toBeUndefined();
   });
 });
