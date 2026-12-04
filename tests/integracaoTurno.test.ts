@@ -201,7 +201,7 @@ describe('comandoIsolado: deploy.sh fora do cgroup do painel (23/11/2026)', () =
     expect(c.unit).toBe('orion-deploy-brandspace-rs');
     expect(c.args.slice(0, 3)).toEqual(['--user', '--scope', '--quiet']);
     expect(c.args).toContain('--slice=orion-deploys.slice');
-    expect(c.args).toContain('MemoryMax=6G');
+    expect(c.args).toContain('MemoryMax=8G');
     expect(c.args.slice(-6)).toEqual(['flock', '-w', '1200', DEPLOY_LOCK, 'bash', './deploy.sh']);
     expect(c.env.XDG_RUNTIME_DIR).toBe('/run/user/1001');
     expect(c.env.DBUS_SESSION_BUS_ADDRESS).toBe('unix:path=/run/user/1001/bus');
