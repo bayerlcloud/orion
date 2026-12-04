@@ -1,6 +1,6 @@
 import type { Pool } from 'pg';
 import { randomBytes } from 'node:crypto';
-import { getValidAccessToken, type ClaudeSlot as OauthSlot } from './claude/credentialsFile.js';
+import { getValidAccessToken, readClaudeCredentials, type ClaudeSlot as OauthSlot } from './claude/credentialsFile.js';
 
 /** 4 contas: A/B fazem login OAuth (`claude auth login`, com arquivo de credenciais e renovação
  * automática, ver claude/credentialsFile.ts); C/D são só uma chave de API da Anthropic colada
@@ -108,15 +108,31 @@ export async function resolveClaudeToken(pool: Pool, slot: ClaudeSlot): Promise<
   return getValidAccessToken({ slot: slot as OauthSlot });
 }
 
+/** Escopos OAuth da sessão de login do slot (A/B), pra acompanhar o token em `sdkEnv`. Token estático
+ * (setup-token no Postgres) e chave de API (C/D) não têm escopos conhecidos: undefined. */
+export async function resolveClaudeScopes(pool: Pool, slot: ClaudeSlot): Promise<string[] | undefined> {
+  if (claudeSlotKind(slot) === 'apikey' || await getSetting(pool, claudeTokenKey(slot))) return undefined;
+  const scopes = (await readClaudeCredentials(slot as OauthSlot))?.scopes;
+  return scopes?.length ? scopes : undefined;
+}
+
 /** Ambiente para os processos do SDK: herda o do serviço e injeta o token, se houver. Um token
  * marcado com `APIKEY_MARCA` (contas C/D, ver resolveClaudeToken) vira `ANTHROPIC_API_KEY`; qualquer
- * outro vira `CLAUDE_CODE_OAUTH_TOKEN` (contas A/B, login OAuth). */
-export function sdkEnv(token: string | null): Record<string, string> | undefined {
+ * outro vira `CLAUDE_CODE_OAUTH_TOKEN` (contas A/B, login OAuth).
+ *
+ * `scopes` (03/12/2026): com o token vindo só pela env o CLI assume escopo `user:inference` e pula a
+ * busca dos conectores claude.ai (`[claudeai-mcp] Missing user:mcp_servers scope`), mesmo com
+ * ENABLE_CLAUDEAI_MCP_SERVERS=true. `CLAUDE_CODE_OAUTH_SCOPES` com os escopos da sessão de login
+ * (ver resolveClaudeScopes) devolve o comportamento do login por arquivo: Figma, Drive etc. sobem. */
+export function sdkEnv(token: string | null, scopes?: string[]): Record<string, string> | undefined {
   if (!token) return undefined;
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
   if (token.startsWith(APIKEY_MARCA)) env.ANTHROPIC_API_KEY = token.slice(APIKEY_MARCA.length);
-  else env.CLAUDE_CODE_OAUTH_TOKEN = token;
+  else {
+    env.CLAUDE_CODE_OAUTH_TOKEN = token;
+    if (scopes?.length) env.CLAUDE_CODE_OAUTH_SCOPES = scopes.join(' ');
+  }
   return env;
 }
 

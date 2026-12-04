@@ -16,7 +16,7 @@ import { makeLayaHook } from './layaHook.js';
 import type { BackupFn } from './policy.js';
 import { resolveUltracode, withUltracodeAppend } from './ultracode.js';
 import { composicaoPara } from '../tools/skillPrefs.js';
-import { KEYS, getActiveClaudeSlot, getSetting, resolveClaudeToken, sdkEnv } from '../settings.js';
+import { KEYS, getActiveClaudeSlot, getSetting, resolveClaudeScopes, resolveClaudeToken, sdkEnv } from '../settings.js';
 import { backupAntes, dbUrlKey } from '../dbBackup.js';
 import type { FilaIntegracao } from '../integracao/fila.js';
 import { ganchosDaSessao } from '../integracao/turno.js';
@@ -161,7 +161,7 @@ export async function montarTurno(pool: Pool, fila: FilaIntegracao, o: PedidoTur
     outputStyle: s.output_style ?? undefined,
     layaHook: makeLayaHook(pool, s.id, { modelo: o.model, esforco: eff.effort }),
     claudeSlot,
-    env: envLeve(envConectores(sdkEnv(await resolveClaudeToken(pool, claudeSlot)), meta.leve.conectores)),
+    env: envLeve(envConectores(sdkEnv(await resolveClaudeToken(pool, claudeSlot), await resolveClaudeScopes(pool, claudeSlot)), meta.leve.conectores)),
     // MCPs de toda sessão: github da conta do projeto + orion-memory (sempre) + orion-root (sempre).
     // Cloudflare, Hostinger, Coolify, n8n e Supabase não são MCP: são conectores simples (proxy local /conector/<nome>), só entram no header.
     // A orion-memory recebe o contexto da SESSÃO (projeto + criador, s.user_id): é ele que vira o escopo padrão do salvar.
