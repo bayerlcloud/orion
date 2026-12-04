@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { marked } from 'marked';
 import type { AgentTask, AskQuestion, ConvEvent, UserAttachment } from './types';
 import { formatDuration, formatTokens, estimateTokens, thinkingLabel, unifiedDiff, annotateCharDiffs, parseTodos, taskStatusLabel, formatAskAnswer, foldExpiredPermissions, janelaDeEventos, JANELA_EVENTOS, compactarTurno, spinnerGlyphAt, spinnerWordDelayMs, pickSpinnerWord, SPINNER_GLYPH_INTERVAL_MS, attachmentImageUrl, splitAgentRows, agentRowLabel, agentRowMeta, agentOverflowLabel, agentOverflowMeta , semPrefixoNome } from './mapper';
+import { criarEnvio, TEXTO_ENVIO, type Envio } from './envioDecisao';
 import { createPortal } from 'react-dom';
 import { Chevron, Copy, Check, Image, File, Pencil, SendArrow, X } from './icons';
 import { InnerCallList } from './AgentMap';
@@ -623,13 +624,22 @@ function PermissionCard({ e, onDecide }: { e: Extract<ConvEvent, { kind: 'permis
  * - Reaproveita o `Permission` de cima (mesmo componente que decidia Bash/Edit e `AskUserQuestion`
  *   antes, inline) — só muda ONDE ele é montado, não o que ele renderiza.
  */
-export function PermissionDock({ event, onDecide }: { event?: Extract<ConvEvent, { kind: 'permission' }>; onDecide?: (id: string, d: 'allow' | 'allow_always' | 'deny' | 'answer', msg?: string) => void }) {
-  if (!event) return null;
+type DecidirDock = (id: string, d: 'allow' | 'allow_always' | 'deny' | 'answer', msg?: string) => Promise<boolean>;
+
+function DockAberto({ event, onDecide }: { event: Extract<ConvEvent, { kind: 'permission' }>; onDecide?: DecidirDock }) {
+  const [envio, setEnvio] = useState<Envio>(null);
+  const [enviar] = useState(() => criarEnvio(setEnvio));
   return (
     <div className="cc-perm-dock">
-      <Permission e={event} onDecide={(d, msg) => onDecide?.(event.id, d, msg)} />
+      <Permission e={event} onDecide={(d, msg) => { void enviar(async () => (await onDecide?.(event.id, d, msg)) ?? false); }} />
+      {envio && <div className={`cc-perm-envio${envio === 'falhou' ? ' cc-perm-envio-erro' : ''}`} role="status">{TEXTO_ENVIO[envio]}</div>}
     </div>
   );
+}
+
+export function PermissionDock({ event, onDecide }: { event?: Extract<ConvEvent, { kind: 'permission' }>; onDecide?: DecidirDock }) {
+  // key: cada pedido começa sem o estado de envio do anterior.
+  return event ? <DockAberto key={event.id} event={event} onDecide={onDecide} /> : null;
 }
 
 /**
