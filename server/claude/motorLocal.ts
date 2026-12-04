@@ -3,8 +3,11 @@ import type { SlashCommand } from '@anthropic-ai/claude-agent-sdk';
 import type { Decision, LiveEvent, Runner, SessionStatus, TurnParams } from './runner.js';
 import type { FilaIntegracao } from '../integracao/fila.js';
 import { montarTurno, type PedidoTurno } from './montarTurno.js';
+import { prefixPrompt } from './header.js';
 import type { CampoAoVivo, Motor } from './motor.js';
 import { deveCompactar, limiteCompactacao, ultimoContexto } from './compactaNaVolta.js';
+
+const RETOMA_ACESSO = 'A conexão com o Claude caiu no meio da resposta e já voltou. Segue de onde parou.';
 
 /**
  * Motor no mesmo processo do Runner (ORION_RUNNER ausente ou 'local'): delega 1:1. É exatamente o
@@ -19,7 +22,10 @@ export class MotorLocal implements Motor {
    */
   async iniciarTurno(o: PedidoTurno): Promise<{ queued: boolean }> {
     const { runner, pool, fila, log } = this.d;
-    const params = await montarTurno(pool, fila, o, { registrar: (texto) => { runner.aviso(o.sessionId, texto); }, log });
+    const deps = { registrar: (texto: string) => { runner.aviso(o.sessionId, texto); }, log };
+    const params = await montarTurno(pool, fila, o, deps);
+    // Sem `remontar` no pedido remontado: a retomada acontece uma vez só.
+    params.remontar = () => montarTurno(pool, fila, { ...o, isNew: false, prompt: prefixPrompt('Orion', RETOMA_ACESSO) }, deps);
     if (o.avisoPasta) runner.aviso(o.sessionId, o.avisoPasta);
     const limite = limiteCompactacao();
     if (limite && !o.isNew && runner.status(o.sessionId) === 'idle') {

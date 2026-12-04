@@ -130,3 +130,62 @@ describe('processo quente (vários turnos num query())', () => {
     await r.stop('q7');
   });
 });
+
+describe('credencial do processo (token renovado ou conta trocada)', () => {
+  const env = (t: string) => ({ CLAUDE_CODE_OAUTH_TOKEN: t });
+  /** CLI falso que, como o real, fica com o token recebido ao abrir; 'velho' responde 401. */
+  function fakeAcesso() {
+    const calls: { token?: string; options: any }[] = [];
+    const fn: QueryFn = ({ prompt: entrada, options }) => {
+      const token = options?.env?.CLAUDE_CODE_OAUTH_TOKEN; calls.push({ token, options });
+      async function* gen() {
+        for await (const _ of entrada as AsyncIterable<unknown>) {
+          const falhou = token === 'velho';
+          yield { type: 'result', subtype: 'success', is_error: falhou, result: falhou ? 'Failed to authenticate. API Error: 401 OAuth access token has been revoked.' : 'ok', num_turns: 1, usage: {} } as any;
+        }
+      }
+      return gen() as any;
+    };
+    return { fn, calls };
+  }
+
+  it('turno com outra credencial não reaproveita o processo quente', async () => {
+    const m = memStore(); const q = fakeQuente();
+    const r = new Runner({ queryFn: q.fn, store: m.store, quenteMs: 60_000 });
+    r.startTurn({ ...base, sessionId: 'c1', prompt: 'um', isNew: true, env: env('a') });
+    await until(() => m.sessions.get('c1')?.status === 'idle');
+    r.startTurn({ ...base, sessionId: 'c1', prompt: 'dois', isNew: false, env: env('b') });
+    await until(() => m.events.filter(e => e.type === 'result').length === 2 && m.sessions.get('c1')?.status === 'idle');
+    await until(() => q.calls[0].fechado);
+    expect(q.calls.length).toBe(2);
+    expect(q.calls[1].options.resume).toBe('c1');
+    expect(q.calls[1].prompts).toEqual(['dois']);
+    expect(m.events.filter(e => e.type === 'interrupted' || e.type === 'error')).toEqual([]);
+    expect(r.quentesOciosos()).toBe(1);
+    await r.stop('c1');
+  });
+
+  it('401 no turno com credencial nova disponível: retoma sozinho uma vez, sem ecoar o pedido interno', async () => {
+    const m = memStore(); const q = fakeAcesso();
+    const r = new Runner({ queryFn: q.fn, store: m.store, quenteMs: 60_000 });
+    const remontar = async () => ({ ...base, sessionId: 'c2', prompt: '[Orion] segue', isNew: false, env: env('novo') });
+    r.startTurn({ ...base, sessionId: 'c2', prompt: 'um', isNew: true, env: env('velho'), remontar });
+    await until(() => m.events.filter(e => e.type === 'result').length === 2 && m.sessions.get('c2')?.status === 'idle');
+    await wait(30);
+    expect(q.calls.map(c => c.token)).toEqual(['velho', 'novo']);
+    expect(m.events.filter(e => e.type === 'user_prompt').map(e => e.payload.prompt)).toEqual(['um']);
+    await r.stop('c2');
+  });
+
+  it('401 com a mesma credencial: mostra o erro e não entra em laço', async () => {
+    const m = memStore(); const q = fakeAcesso();
+    const r = new Runner({ queryFn: q.fn, store: m.store, quenteMs: 60_000 });
+    const remontar = async () => ({ ...base, sessionId: 'c3', prompt: '[Orion] segue', isNew: false, env: env('velho') });
+    r.startTurn({ ...base, sessionId: 'c3', prompt: 'um', isNew: true, env: env('velho'), remontar });
+    await until(() => m.sessions.get('c3')?.status === 'error');
+    await wait(40);
+    expect(q.calls.length).toBe(1);
+    expect(m.events.filter(e => e.type === 'result').length).toBe(1);
+    await r.stop('c3');
+  });
+});
